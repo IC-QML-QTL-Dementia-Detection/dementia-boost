@@ -180,7 +180,7 @@ uv run scripts/training/train_qiskit_qtl_multiseed.py --quantum_lr 1e-2
 uv run scripts/training/train_ctl_multiseed.py --head tanh_bottleneck --seeds 100
 ```
 
-Each training script writes a checkpoint and a per-epoch history (with the full run specification) per seed and skips runs that already finished. Besides the losses, accuracies, learning rate, and duration, every epoch of a history records under `groups`, for each optimizer parameter group (`pre_net`, `circuit`, and `post_net` for the quantum head, `model` for the others), its learning rate, how far its weights have moved from their initial values (root mean square and maximum), and the mean gradient norm over the epoch's steps (`docs/architecture.md`, section 4.1).
+Each training script writes a checkpoint and a per-epoch history (with the full run specification) per seed and skips runs that already finished. Checkpoints and histories are written to a temporary file first and then moved into place, so an interrupted process never leaves a partial checkpoint that would count as finished. Besides the losses, accuracies, learning rate, and duration, every epoch of a history records under `groups`, for each optimizer parameter group (`pre_net`, `circuit`, and `post_net` for the quantum head, `model` for the others), its learning rate, how far its weights have moved from their initial values (root mean square and maximum), and the mean gradient norm over the epoch's steps (`docs/architecture.md`, section 4.1).
 
 Leaving `--quantum_lr` out trains every weight at the classical rate, exactly as before the option existed; an explicit value, even 1e-4, is a separate configuration with its own `config_id`.
 
@@ -194,7 +194,52 @@ uv run scripts/list_runs.py --find dc658242    # full spec and files of an ID pr
 uv run scripts/list_runs.py --runs --csv runs.csv
 ```
 
-### 4. Evaluation, Report, and Figures
+### 4. Parameter Studies
+
+A parameter study trains many configurations of the Qiskit head, for example a range of circuit learning rates, or every block with and without re-uploading at several qubit and layer counts. It is described by a TOML file under `configs/studies/` and run by `scripts/training/run_study.py`, which trains each run exactly as `train_qiskit_qtl_multiseed.py` does. Qubit and layer counts other than 6 and 4 are set only through study files.
+
+**How to use it:**
+
+1. **Write the study file.** Keys are fields of the run specification (`docs/architecture.md`, section 2.1.1). `[fixed]` holds the values shared by every cell, each `[[grid]]` table is one factorial (several tables are combined as a union), and fields left out keep the values of the reference configuration (6 qubits, 4 layers, learning rate 1e-4, StepLR 0.75 every 10 epochs, 100 epochs, batch 64). `seeds = [0, 25]` runs seeds 0 to 24 in every cell.
+
+   ```toml
+   name = "blocks_6x4"
+   seeds = [0, 25]
+
+   [fixed]
+   quantum_lr = 1e-2
+
+   [[grid]]
+   block = ["paper", "hardware_efficient_linear", "strongly_entangling"]
+   reupload = [false, true]
+   ```
+
+   `configs/studies/lr_search.toml` is a complete example (seven circuit learning rates).
+
+2. **Check it with a dry run.** Nothing is trained or written; the file is validated (unknown fields, values a quantum head does not accept, unregistered embeddings or blocks, two cells with the same configuration), and the cells, the runs already done, the runs each shard still has to train with a time estimate from finished runs, and the configurations shared with other studies are printed:
+
+   ```bash
+   uv run scripts/training/run_study.py configs/studies/lr_search.toml --dry-run --shard 0/8
+   ```
+
+3. **Run it, one process per core.** `--shard i/k` trains every k-th run starting at run i, so `0/k` to `k-1/k` split the study without overlap and each shard gets a share of every cell. Each process uses one thread (`--threads N` to change it):
+
+   ```bash
+   for i in $(seq 0 7); do
+       uv run scripts/training/run_study.py configs/studies/lr_search.toml --shard $i/8 &
+   done
+   wait
+   ```
+
+   Without `--shard` one process trains the whole study.
+
+4. **Restart after an interruption** with the same command and the same `i/k`: finished runs are skipped, and a run that was interrupted is trained again from the start. Shards running at the same time must all use the same k, and two studies that share configurations should not run at the same time (the dry run lists them).
+
+5. **Evaluate and compare** with the usual tools: `evaluate_qiskit_qtl.py` evaluates every configuration, `uv run scripts/list_runs.py --paradigm qiskit_qtl` shows them, and `compare_configurations.py` compares two of them. The configurations of a study, with the values each cell varies, are listed in `data/results/studies/<name>.json`, written when the study starts.
+
+A study file belongs to its results: changing a study file and running it under the same name is refused, so give a changed study a new name.
+
+### 5. Evaluation, Report, and Figures
 
 ```bash
 # val_results.json and test_results.json per configuration
@@ -229,7 +274,7 @@ Options of the figure scripts:
 - `--svg`, `--pdf` (all): also write the figures as vector files next to the PNGs (the loss script only for its comparison).
 - `--exclude <config_id> ...` (comparison and loss): leave configurations out; the figures keep their names.
 
-### 5. Circuit Diagnostic (no training)
+### 6. Circuit Diagnostic (no training)
 
 ```bash
 # Trainability of every embedding and variational block at random initial weights:

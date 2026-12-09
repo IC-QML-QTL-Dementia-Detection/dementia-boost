@@ -30,6 +30,7 @@ flowchart TD
     subgraph Training ["Training & Inference Layer"]
         OPT["build_optimizer / ParameterGroupMonitor<br/>(Named Adam Groups, Circuit Learning Rate, Per-Group Displacement & Gradient Norm)"]
         TR["BaselineTrainer<br/>(Epoch Loops, Loss, Validation, Checkpointing, History Recording)"]
+        RUN["train_qiskit_qtl_run / grid<br/>(One Qiskit Run from its Spec, Study Files, Round-Robin Shards, Study Manifest)"]
         EV["ModelEvaluator<br/>(Inference, Probabilities, Ground Truths)"]
         CEV["checkpoint_evaluation<br/>(Each Checkpoint on Validation and Test Cohorts)"]
     end
@@ -67,6 +68,8 @@ flowchart TD
 
 - **`layout.py`**: `ResultsLayout`, the only code that knows where the artifacts of a run are written and read (see 2.1.1).
 
+- **`atomic.py`**: `atomic_path(path)`, a context manager that yields a temporary path next to `path` (named with the process ID) and moves the file into place with `os.replace` only when the write finishes; on an exception the temporary file is removed and `path` is left as it was. Checkpoints, histories, `config.json`, and study manifests are written through it, so a reader never sees a partial file and two processes writing the same file never share a temporary one.
+
 #### 2.1.1 Run identity
 
 A run is not identified by a name, because a name says nothing about its qubits, layers, learning rate, backbone, or split, and two different configurations would collide on disk. Identity is split into three separate things:
@@ -85,9 +88,10 @@ histories/<paradigm>/<config_id>/seed_<n>.json     the history, which carries th
 histories/<paradigm>/<config_id>/config.json        the configuration (spec without the seed, label)
 metrics/<paradigm>/<config_id>/{val,test}_results.json
 plots/<paradigm>/<config_id>/
+studies/<name>.json                                  the manifest of a parameter study (section 4.2)
 ```
 
-Seeds of one configuration share a directory, and a changed configuration gets its own, so runs never collide and the "skip a finished run" check (`ResultsLayout.is_done`) cannot skip a run whose configuration changed. `config.json` refuses to be overwritten by a different spec (a hash collision is detected, not merged). Runs are found by reading the histories (`telemetry/run_listing.py`), and a history that is not at the path its own spec gives is refused.
+Seeds of one configuration share a directory, and a changed configuration gets its own, so runs never collide and the "skip a finished run" check (`ResultsLayout.is_done`) cannot skip a run whose configuration changed. `is_done` only checks that the checkpoint exists, which is safe because the checkpoint is written atomically (`atomic_path`) after the last epoch: a process killed during training or during the save leaves no checkpoint, and the run is trained again from the start. `config.json` refuses to be overwritten by a different spec (a hash collision is detected, not merged). Runs are found by reading the histories (`telemetry/run_listing.py`), and a history that is not at the path its own spec gives is refused.
 
 Because IDs are hashes, `uv run scripts/list_runs.py` gives the lookup: one row per configuration (label, split, seeds), one row per run with `--runs`, the full spec and file paths of any ID prefix with `--find`, and a CSV with `--csv`. It is rebuilt from the histories on every call.
 
@@ -296,7 +300,8 @@ flowchart LR
 - **`qiskit_runner.py`**: `QiskitExpectationRunner` owns only "circuit, observables, parameter batch in, expectation values out". Each call is one broadcast PUB with parameters shaped `(N, 1, P)` and observables shaped `(1, n_qubits)`, so every state is evolved once and all expectation values are read from it. `resolve_qiskit_estimator` returns an injected estimator or, by default, Aer's `EstimatorV2` on the state-vector method with no noise model attached. `StatevectorEstimator` is the slower reference implementation and is injected explicitly where a reference is wanted, such as unit tests. Controlled rotations (`cry`, `crz`, `cp`) are decomposed once at construction, because qiskit-aer 0.17.2 evaluates them wrongly when their angle is bound at run time.
 - **`qiskit_layer.py`**: `QiskitQuantumLayer` holds the flat weight vector, in the order of the block's weight vectors (`[theta, gamma, beta]` for `paper`), and a custom `torch.autograd.Function`. The backward pass is a loss-level SPSA estimate: one Rademacher direction per sample is shared by all outputs by folding the upstream gradient into the finite difference, which costs one PUB of `2 * Batch` states. The directions come from a generator seeded with the run seed, so a seed reproduces its gradient noise. Exact parameter-shift is avoided because it needs 204 shifted circuits per sample at the default 6-qubit, 4-layer depth.
 - **`qiskit_heads.py` & `builder.py`**: Accept an optional `estimator` (and, on the head, `spsa_epsilon` and `seed`), so the backend is configuration rather than code.
-- **`train_qiskit_qtl_multiseed.py`**: Takes `--quantum_lr` for the circuit weights (section 4.1). Records the gradient method and SPSA step in each run's spec (they change the maths, so they are part of the configuration ID) and the estimator class as a non-hashed extra in the history.
+- **`training/qiskit_run.py`**: `build_qiskit_qtl_spec(seed, backbone, **fields)` builds the reference configuration (6 qubits, 4 layers, the base paper's hyperparameters, loss-level SPSA) with any field replaced by name, and `train_qiskit_qtl_run(spec, ...)` seeds the run, builds the head from the spec (qubits, layers, embedding, block, re-uploading, SPSA step), trains it, and saves the full classifier. The training script and the study runner (section 4.2) both train through it. `resolve_qiskit_estimator(max_threads=N)` limits the default Aer estimator to N threads (`max_parallel_threads`).
+- **`train_qiskit_qtl_multiseed.py`**: The reference sweep at 6 qubits and 4 layers; takes `--quantum_lr` for the circuit weights (section 4.1). Records the gradient method and SPSA step in each run's spec (they change the maths, so they are part of the configuration ID) and the estimator class as a non-hashed extra in the history.
 
 ### 3.4 Trainability Diagnostic (`src/dementia_boost/analysis/`)
 
@@ -376,6 +381,28 @@ Every epoch of a history records, per group (`EpochRecord.groups`, a `GroupRecor
 
 `ParameterGroupMonitor` (`training/instrumentation.py`) copies the weights when training starts and reads the gradients after every backward pass. The cost is one copy of the trainable weights and one norm per group and step. The measurements show whether the circuit weights leave their initialisation at a given rate, and for a classical head, a group whose gradient stays at zero is a layer that no longer learns (for example a ReLU layer whose units are all off).
 
+### 4.2 Parameter Studies and Sharding
+
+A parameter study trains many configurations of the Qiskit head. It is a TOML file under `configs/studies/`, committed with the code, so every stage of the search is reproducible from configuration and reviewable. `training/grid.py` reads it and `scripts/training/run_study.py` runs it (usage in the README).
+
+```toml
+name = "lr_search"
+seeds = [0, 25]                       # half-open: seeds 0 to 24 in every cell
+
+[fixed]                               # fields shared by every cell
+n_qubits = 6
+
+[[grid]]                              # one factorial; several tables are a union
+quantum_lr = [1e-4, 1e-3, 1e-2]
+```
+
+- **Validation before training.** `load_study` checks the structure: only `name`, `seeds`, `[fixed]`, and `[[grid]]` at the top; a name usable as a file name; keys that are `RunSpec` fields other than `paradigm`, `seed`, `split_id`, and `backbone_id`, which come from the seed range and the selected backbone; non-empty axes; no field both fixed and varied. `expand` checks the values: each cell must be a valid Qiskit QTL spec, name a registered embedding and block, and differ in configuration from every other cell. Every error is a `StudyError` raised before any run trains.
+- **Runs.** A cell is one combination of the values of a `[[grid]]` table (a study without tables is one cell). `expand` builds each run with `build_qiskit_qtl_spec`, so unset fields keep the reference values, in a fixed order: tables in file order, cells in factorial order (the last key varies fastest), seeds ascending. Every process therefore computes the same list. Seeds 0 to 24 of a cell have the same `run_id`s as seeds 0 to 24 of a later sweep of that cell with more seeds, so a confirmation sweep reuses the search runs.
+- **Shards.** `shard(specs, i, k)` gives process i every k-th run of the list (`specs[i::k]`), so the k shards are disjoint, together hold every run, and each gets a share of every cell, which balances the time when cells differ in cost (for example 10 qubits against 4). A static assignment was chosen over processes claiming runs through lock files, because processes are expected to be killed (server restarts): a shard restarted with the same `i/k` skips its finished runs through `is_done` (`run_pending`), and there are no stale locks to clean up. The cost is that all shards running at the same time must use the same k, and a slow shard is not helped by the others. Restarting later with another k is correct, since finished runs are skipped either way.
+- **Processes.** Each process sets one thread for PyTorch and for Aer by default (`--threads`), so k processes run on k cores without oversubscription, extracts the backbone features once, and builds the loaders per run at the run's batch size. Log files are named after the study and the shard.
+- **Study manifest.** `data/results/studies/<name>.json` (`write_study_manifest`, written atomically when a shard starts) records the study name, the file's text and hash, the backbone `run_id`, the `split_id`, the seed range, and per cell its `config_id` and the values its table varies, so analysis can select a study's configurations without long ID lists. An identical manifest is left as it is (every shard writes it); a different study file or backbone under an existing name raises `StudyCollisionError`.
+- **Dry run.** `--dry-run` writes nothing and prints the cells with the runs done, the runs each shard still has to train with a time estimate (the median summed `duration_s` of finished runs of the cell, or of the study), and the configurations the study shares with other recorded studies (`overlapping_studies`). Shards of two such studies running at the same time would train the shared runs twice; that is safe, since the checkpoint write is atomic, but wastes time.
+
 ---
 
 ## 5. Telemetry, Metric Aggregation & Evaluation Flow
@@ -443,6 +470,8 @@ Evaluation, selection, and reporting follow one protocol: choices are made on va
 
 ```
 dementia-boost/
+├── configs/
+│   └── studies/                           # Parameter study files (TOML), one per search stage (4.2)
 ├── docs/                                  # Research documentation and specifications
 │   ├── architecture.md                    # System architecture and technical overview
 │   ├── qtl_research_goals_activities.md   # 12-month research schedule and activities
@@ -453,14 +482,14 @@ dementia-boost/
 │   ├── models/                            # Backbone, classical and quantum heads, builder (3)
 │   │   ├── classical_cnn/                 # LeNet backbone, classical head registry, DementiaClassifier
 │   │   └── quantum_cnn/                   # Qiskit embeddings, blocks, circuit, layer, head, runner (3.2, 3.3)
-│   ├── training/                          # Trainer, optimizer and instrumentation, evaluator, evaluation of every checkpoint (4, 5)
+│   ├── training/                          # Trainer, optimizer and instrumentation, Qiskit run, studies and shards, evaluator, evaluation (4, 5)
 │   ├── telemetry/                         # Metrics, histories, run listing, selection, report, logger (5)
 │   ├── viz/                               # All plotting code; the viz scripts only call it (5)
 │   └── analysis/                          # Diagnostics that train nothing: circuit trainability (3.4)
 ├── scripts/                               # Entry points, all run with uv run
 │   ├── etl_pipeline.py, audit_cohorts.py  # Build the split; check that no subject is in two cohorts
 │   ├── list_runs.py                       # Look up configurations and runs by hash ID
-│   ├── training/                          # One multi-seed training script per paradigm
+│   ├── training/                          # One multi-seed training script per paradigm; the study runner
 │   ├── metrics/                           # One evaluation script per paradigm, comparative report
 │   ├── viz/                               # One plotting script per paradigm, loss and comparison figures
 │   └── analysis/                          # Circuit trainability diagnostic
