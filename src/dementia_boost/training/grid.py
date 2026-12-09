@@ -56,6 +56,7 @@ from dementia_boost.core.identity import (
 )
 from dementia_boost.core.layout import ResultsLayout
 from dementia_boost.models.quantum_cnn import BLOCKS, EMBEDDINGS
+from dementia_boost.telemetry.catalog import read_study_manifest
 from dementia_boost.telemetry.metrics import MetricsAnalyzer
 from dementia_boost.training.qiskit_run import build_qiskit_qtl_spec
 
@@ -382,20 +383,6 @@ def write_study_manifest(
     with atomic_path(path) as temp_path, open(temp_path, "w") as handle:
         json.dump(payload, handle, indent=2)
         handle.write("\n")
-
-
-def read_study_manifest(name: str, layout: ResultsLayout) -> dict[str, Any]:
-    """Reads the manifest of a study.
-
-    Args:
-        name: The study name.
-        layout: Where the manifest was written.
-
-    Returns:
-        The manifest, as `study_manifest` builds it.
-    """
-    with open(layout.study_manifest_path(name)) as handle:
-        return json.load(handle)
 
 
 def run_pending(

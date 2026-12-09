@@ -15,7 +15,7 @@ optional field later does not change any existing ID.
 import hashlib
 import json
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from enum import StrEnum
 from typing import Any
 
@@ -79,6 +79,51 @@ _FORBIDDEN: dict[Paradigm, tuple[str, ...]] = {
     Paradigm.QISKIT_QTL: _CLASSICAL_HEAD_FIELDS,
 }
 _FLOAT_FIELDS = ("lr", "lr_gamma", "quantum_lr", "spsa_epsilon")
+
+
+def normalize_field(name: str, value: Any) -> Any:
+    """Gives a spec field's value the form the spec stores.
+
+    The paradigm becomes a `Paradigm`, the base paper's Ansatz and classical
+    head and "no re-uploading" become `None`, and the float fields become
+    floats, so one configuration has one form. `RunSpec` stores every field in
+    this form, and code that compares a value with a stored spec (a filter, for
+    example) normalises it the same way.
+
+    Args:
+        name: The field name.
+        value: The value as given.
+
+    Returns:
+        The stored form of the value.
+    """
+    if value is None:
+        return None
+    if name == "paradigm":
+        return Paradigm(value)
+    if (
+        (name == "ansatz" and value == DEFAULT_BLOCK)
+        or (name == "head" and value == DEFAULT_CLASSICAL_HEAD)
+        or (name == "reupload" and value is False)
+    ):
+        return None
+    if name in _FLOAT_FIELDS:
+        return float(value)
+    return value
+
+
+def uses_field(paradigm: Paradigm | str, name: str) -> bool:
+    """Says whether a paradigm's specs can set a field.
+
+    Args:
+        paradigm: The paradigm.
+        name: The field name.
+
+    Returns:
+        False for a field the paradigm forbids (for example `ansatz` for a
+        classical head), True otherwise.
+    """
+    return name not in _FORBIDDEN[Paradigm(paradigm)]
 
 
 def short_hash(payload: Mapping[str, Any]) -> str:
@@ -176,17 +221,9 @@ class RunSpec:
             ValueError: If a field the paradigm needs is `None`, or a field it
                 does not use is set.
         """
-        object.__setattr__(self, "paradigm", Paradigm(self.paradigm))
-        if self.ansatz == DEFAULT_BLOCK:
-            object.__setattr__(self, "ansatz", None)
-        if self.reupload is False:
-            object.__setattr__(self, "reupload", None)
-        if self.head == DEFAULT_CLASSICAL_HEAD:
-            object.__setattr__(self, "head", None)
-        for name in _FLOAT_FIELDS:
-            value = getattr(self, name)
-            if value is not None:
-                object.__setattr__(self, name, float(value))
+        for spec_field in fields(self):
+            name = spec_field.name
+            object.__setattr__(self, name, normalize_field(name, getattr(self, name)))
 
         paradigm = self.paradigm.value
         for name in _REQUIRED[self.paradigm]:

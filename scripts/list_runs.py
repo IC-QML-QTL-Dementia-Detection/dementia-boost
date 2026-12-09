@@ -7,16 +7,24 @@ specs stored in the training histories. Nothing is modified.
     uv run scripts/list_runs.py                      one row per configuration
     uv run scripts/list_runs.py --runs               one row per run
     uv run scripts/list_runs.py --paradigm ctl       only one paradigm
+    uv run scripts/list_runs.py --study lr_search    only a study's configurations
+    uv run scripts/list_runs.py --where ansatz=paper --where reupload=true
     uv run scripts/list_runs.py --find 62753438      look an ID (prefix) up
     uv run scripts/list_runs.py --runs --csv out.csv export the table
+
+`--where field=value[,value...]` keeps the configurations whose field has one
+of the values (`none` for an unset field); repeated, every condition must hold.
+A condition on a field a paradigm cannot set, such as `ansatz` for CTL, leaves
+that paradigm's configurations in the table.
 """
 
 import argparse
 import json
 import sys
 
-from dementia_boost.core.identity import Paradigm
+from dementia_boost.core.identity import Paradigm, config_id
 from dementia_boost.core.layout import ResultsLayout
+from dementia_boost.telemetry.catalog import build_filter
 from dementia_boost.telemetry.run_listing import load_runs
 from dementia_boost.telemetry.run_table import (
     configuration_rows,
@@ -61,12 +69,27 @@ def main() -> None:
     parser.add_argument(
         "--find", metavar="PREFIX", help="look up a config or run ID by prefix"
     )
+    parser.add_argument(
+        "--study", metavar="NAME", help="only the configurations of this study"
+    )
+    parser.add_argument(
+        "--where",
+        action="append",
+        default=[],
+        metavar="FIELD=VALUE[,VALUE...]",
+        help="only configurations whose field has one of the values (repeatable)",
+    )
     parser.add_argument("--csv", metavar="PATH", help="also write the table to CSV")
     arguments = parser.parse_args()
 
     layout = ResultsLayout()
     try:
-        runs = load_runs(layout, arguments.paradigm)
+        selection = build_filter(layout, study=arguments.study, where=arguments.where)
+        runs = [
+            run
+            for run in load_runs(layout, arguments.paradigm)
+            if selection.accepts(config_id(run.spec), run.spec.to_dict())
+        ]
 
         if arguments.find:
             matches = find_matches(runs, layout, arguments.find)
@@ -78,7 +101,7 @@ def main() -> None:
 
         columns = RUN_COLUMNS if arguments.runs else CONFIGURATION_COLUMNS
         rows = run_rows(runs, layout) if arguments.runs else configuration_rows(runs)
-    except ValueError as error:
+    except (FileNotFoundError, ValueError) as error:
         print(f"Cannot list the runs: {error}")
         sys.exit(1)
 

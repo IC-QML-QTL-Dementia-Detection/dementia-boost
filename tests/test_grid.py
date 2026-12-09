@@ -15,6 +15,7 @@ from conftest import build_spec
 
 from dementia_boost.core.identity import Paradigm, RunSpec, config_id, run_id
 from dementia_boost.core.layout import ResultsLayout
+from dementia_boost.telemetry.catalog import read_study_manifest
 from dementia_boost.telemetry.logger import setup_logger
 from dementia_boost.training.grid import (
     Study,
@@ -24,7 +25,6 @@ from dementia_boost.training.grid import (
     load_study,
     overlapping_studies,
     parse_shard,
-    read_study_manifest,
     run_pending,
     shard,
     write_study_manifest,
