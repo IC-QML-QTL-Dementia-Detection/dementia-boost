@@ -27,6 +27,7 @@ from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LRScheduler, StepLR
 from torch.utils.data import DataLoader
 
+from dementia_boost.core.atomic import atomic_path
 from dementia_boost.core.identity import RunSpec, label
 from dementia_boost.core.layout import ResultsLayout
 from dementia_boost.telemetry.metrics import (
@@ -326,17 +327,16 @@ class BaselineTrainer:
     def _save_history(self, history: TrainingHistory) -> None:
         """Atomically writes the running history to the layout's history path.
 
-        Writes to a sibling `.tmp` file and swaps it in with `os.replace`, so a
-        crash never leaves a partially written JSON.
+        Writes to a per-process temporary file and moves it into place
+        (`atomic_path`), so a crash never leaves a partially written JSON.
 
         Args:
             history: The running TrainingHistory to persist.
         """
         path = self.layout.history_path(self.spec)
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp_path = f"{path}.tmp"
-        MetricsAnalyzer.save_history(history, tmp_path)
-        os.replace(tmp_path, path)
+        with atomic_path(path) as temp_path:
+            MetricsAnalyzer.save_history(history, temp_path)
 
     def _evaluate_loader(self, loader: DataLoader) -> tuple[float, float]:
         """Computes mean loss and accuracy over a loader without gradients.
@@ -373,7 +373,10 @@ class BaselineTrainer:
 
         Receives the validation loss and accuracy of the last epoch instead of
         evaluating again, since the weights have not changed since then.
-        Serializes the model state dictionary to the layout's checkpoint path.
+        Serializes the model state dictionary to the layout's checkpoint path,
+        atomically (`atomic_path`): `ResultsLayout.is_done` treats an existing
+        checkpoint as a finished run, so a process killed during the save must
+        not leave a partial file there.
 
         Args:
             final_loss: Validation loss measured after the last epoch.
@@ -386,5 +389,6 @@ class BaselineTrainer:
         target_model = self.save_model if self.save_model is not None else self.model
         save_path = self.layout.checkpoint_path(self.spec)
         os.makedirs(os.path.dirname(save_path), exist_ok=True)
-        torch.save(target_model.state_dict(), save_path)
+        with atomic_path(save_path) as temp_path:
+            torch.save(target_model.state_dict(), temp_path)
         self.logger.info(f"Final model saved to {save_path}")

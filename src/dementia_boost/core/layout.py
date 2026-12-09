@@ -14,6 +14,7 @@ import glob
 import json
 import os
 
+from dementia_boost.core.atomic import atomic_path
 from dementia_boost.core.identity import Paradigm, RunSpec, config_id, label
 
 DEFAULT_RESULTS_ROOT = "./data/results"
@@ -264,11 +265,9 @@ class ResultsLayout:
             return
 
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        temp_path = f"{path}.tmp"
-        with open(temp_path, "w") as handle:
+        with atomic_path(path) as temp_path, open(temp_path, "w") as handle:
             json.dump(payload, handle, indent=2, sort_keys=True)
             handle.write("\n")
-        os.replace(temp_path, path)
 
     def _config_dir(
         self, kind: str, paradigm: Paradigm | str, configuration: str
