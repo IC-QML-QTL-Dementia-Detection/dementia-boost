@@ -14,6 +14,7 @@ import glob
 import json
 import os
 
+from dementia_boost.core.atomic import atomic_path
 from dementia_boost.core.identity import Paradigm, RunSpec, config_id, label
 
 DEFAULT_RESULTS_ROOT = "./data/results"
@@ -211,6 +212,17 @@ class ResultsLayout:
         """
         return os.path.join(self.root, "metrics", "comparative_report.json")
 
+    def study_manifest_path(self, name: str) -> str:
+        """Returns the manifest file of a parameter study.
+
+        Args:
+            name: The study name.
+
+        Returns:
+            `<root>/studies/<name>.json`.
+        """
+        return os.path.join(self.root, "studies", f"{name}.json")
+
     def plots_dir(self, paradigm: Paradigm | str, configuration: str) -> str:
         """Returns the plot directory of one configuration.
 
@@ -264,11 +276,9 @@ class ResultsLayout:
             return
 
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        temp_path = f"{path}.tmp"
-        with open(temp_path, "w") as handle:
+        with atomic_path(path) as temp_path, open(temp_path, "w") as handle:
             json.dump(payload, handle, indent=2, sort_keys=True)
             handle.write("\n")
-        os.replace(temp_path, path)
 
     def _config_dir(
         self, kind: str, paradigm: Paradigm | str, configuration: str

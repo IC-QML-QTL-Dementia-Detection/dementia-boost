@@ -25,58 +25,47 @@ default rate), and `--seeds N` runs only the first N seeds for a quick check.
 
 Each run is described by a `RunSpec` (qubits, layers, embedding, block,
 re-uploading, circuit learning rate, gradient method, SPSA step, and the
-selected baseline as
-`backbone_id`); checkpoints, per-epoch
-histories, and configuration are written where `ResultsLayout` puts them, and a
-run whose checkpoint exists is skipped. Loss plots are rendered from the
-histories by `scripts/viz/visualize_loss.py`. Circuits run on Aer's noiseless
-state-vector estimator, so a forward pass over the validation set is cheap and
-validation is evaluated every epoch (`DEFAULT_EVAL_EVERY`).
+selected baseline as `backbone_id`), built by `build_qiskit_qtl_spec` from the
+reference configuration (6 qubits, 4 layers), and trained by
+`train_qiskit_qtl_run`, the same code the study runner uses. Checkpoints,
+per-epoch histories, and configuration are written where `ResultsLayout` puts
+them, and a run whose checkpoint exists is skipped. Loss plots are rendered
+from the histories by `scripts/viz/visualize_loss.py`. Circuits run on Aer's
+noiseless state-vector estimator, so a forward pass over the validation set is
+cheap and validation is evaluated every epoch.
 """
 
 import argparse
 import sys
 
 import torch
-import torch.nn as nn
 
-from dementia_boost.core.identity import Paradigm, RunSpec, label, run_id
+from dementia_boost.core.identity import label
 from dementia_boost.core.layout import ResultsLayout
-from dementia_boost.core.reproducibility import set_seed
 from dementia_boost.data.data_loader import OasisDataLoader
 from dementia_boost.data.embedding_cache import FeatureCacheManager
 from dementia_boost.data.split_manifest import read_split_id
-from dementia_boost.models.builder import (
-    assemble_dementia_classifier,
-    load_baseline_backbone,
-)
+from dementia_boost.models.builder import load_baseline_backbone
 from dementia_boost.models.quantum_cnn import (
     BLOCKS,
     DEFAULT_BLOCK,
     DEFAULT_EMBEDDING,
     EMBEDDINGS,
-    QiskitQuantumClassifierHead,
-    resolve_qiskit_estimator,
 )
-from dementia_boost.models.quantum_cnn.qiskit_layer import DEFAULT_SPSA_EPSILON
 from dementia_boost.telemetry.logger import setup_logger
 from dementia_boost.telemetry.selection import select_backbone
-from dementia_boost.training.optimization import build_optimizer, build_scheduler
-from dementia_boost.training.trainer import BaselineTrainer
+from dementia_boost.training.qiskit_run import (
+    DEFAULT_BATCH_SIZE,
+    DEFAULT_LEARNING_RATE,
+    DEFAULT_N_LAYERS,
+    DEFAULT_N_QUBITS,
+    build_qiskit_qtl_spec,
+    train_qiskit_qtl_run,
+)
 
 DEFAULT_EXPERIMENT_SEEDS: range = range(0, 101)
-DEFAULT_EPOCHS_PER_RUN: int = 100
-DEFAULT_BATCH_SIZE: int = 64
-DEFAULT_LEARNING_RATE: float = 1e-4
-DEFAULT_LR_STEP_SIZE: int = 10
-DEFAULT_LR_GAMMA: float = 0.75
-DEFAULT_FEATURE_DIM: int = 2304
 DEFAULT_ANSATZ: str = DEFAULT_EMBEDDING
-DEFAULT_N_QUBITS: int = 6
-DEFAULT_N_LAYERS: int = 4
-DEFAULT_GRADIENT_METHOD: str = "spsa_loss_level"
 DEFAULT_TORCH_DEVICE: str = "cpu"
-DEFAULT_EVAL_EVERY: int = 1
 
 
 def get_device(device_name: str | None = None) -> torch.device:
@@ -175,49 +164,6 @@ def _positive_float(text: str) -> float:
     return value
 
 
-def build_spec(
-    seed: int,
-    backbone: RunSpec,
-    ansatz: str = DEFAULT_ANSATZ,
-    block: str = DEFAULT_BLOCK,
-    reupload: bool = False,
-    quantum_lr: float | None = None,
-) -> RunSpec:
-    """Builds the specification of one Qiskit QTL run on a selected baseline.
-
-    Args:
-        seed: Random seed of the run.
-        backbone: Spec of the baseline run the head is built on.
-        ansatz: Registry name of the embedding of the quantum head.
-        block: Registry name of the variational block of the quantum head.
-        reupload: Whether the embedding is repeated before every layer.
-        quantum_lr: Learning rate of the circuit weights, or None to share the
-            classical rate.
-
-    Returns:
-        The Qiskit QTL spec, trained on the same split as its backbone.
-    """
-    return RunSpec(
-        paradigm=Paradigm.QISKIT_QTL,
-        ansatz=ansatz,
-        block=block,
-        reupload=reupload,
-        n_qubits=DEFAULT_N_QUBITS,
-        n_layers=DEFAULT_N_LAYERS,
-        quantum_lr=quantum_lr,
-        lr=DEFAULT_LEARNING_RATE,
-        lr_step_size=DEFAULT_LR_STEP_SIZE,
-        lr_gamma=DEFAULT_LR_GAMMA,
-        epochs=DEFAULT_EPOCHS_PER_RUN,
-        batch_size=DEFAULT_BATCH_SIZE,
-        gradient=DEFAULT_GRADIENT_METHOD,
-        spsa_epsilon=DEFAULT_SPSA_EPSILON,
-        split_id=backbone.split_id,
-        seed=seed,
-        backbone_id=run_id(backbone),
-    )
-
-
 def main() -> None:
     """Executes Qiskit QTL sweep across seeds on cached embeddings."""
     arguments = parse_arguments()
@@ -297,13 +243,13 @@ def main() -> None:
     )
 
     for seed in seeds:
-        spec = build_spec(
+        spec = build_qiskit_qtl_spec(
             seed,
             backbone,
-            arguments.ansatz,
-            arguments.block,
-            arguments.reupload,
-            arguments.quantum_lr,
+            ansatz=arguments.ansatz,
+            block=arguments.block,
+            reupload=arguments.reupload,
+            quantum_lr=arguments.quantum_lr,
         )
 
         if layout.is_done(spec):
@@ -313,54 +259,15 @@ def main() -> None:
             )
             continue
 
-        logger.info(f"=== Starting Qiskit QTL Experiment: {label(spec)} ===")
-
-        set_seed(seed)
-
-        estimator = resolve_qiskit_estimator()
-        head = QiskitQuantumClassifierHead(
-            in_features=DEFAULT_FEATURE_DIM,
-            n_qubits=DEFAULT_N_QUBITS,
-            n_layers=DEFAULT_N_LAYERS,
-            spsa_epsilon=DEFAULT_SPSA_EPSILON,
-            seed=seed,
-            estimator=estimator,
-            embedding=arguments.ansatz,
-            block=arguments.block,
-            reupload=arguments.reupload,
-        ).to(device)
-        head.apply(QiskitQuantumClassifierHead.apply_glorot_init)
-
-        full_model = assemble_dementia_classifier(
+        train_qiskit_qtl_run(
+            spec,
             feature_extractor=feature_extractor,
-            classifier_head=head,
-        )
-
-        optimizer = build_optimizer(head, spec)
-        criterion = nn.BCEWithLogitsLoss()
-        scheduler = build_scheduler(optimizer, spec)
-
-        trainer = BaselineTrainer(
-            model=head,
             train_loader=train_loader,
             val_loader=val_loader,
-            criterion=criterion,
-            optimizer=optimizer,
-            scheduler=scheduler,
-            device=device,
-            logger=logger,
-            spec=spec,
             layout=layout,
-            save_model=full_model,
-            eval_every=DEFAULT_EVAL_EVERY,
-            extras={
-                "torch_device": str(device),
-                "estimator": type(estimator).__name__,
-            },
+            logger=logger,
+            device=device,
         )
-
-        trainer.train()
-        logger.info(f"=== Completed Qiskit QTL Experiment: {label(spec)} ===\n")
 
     logger.info("Qiskit Quantum Transfer Learning multi-seed sweep complete.")
 

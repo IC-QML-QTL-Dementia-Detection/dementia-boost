@@ -547,4 +547,27 @@ def test_history_survives_mid_run_crash(tmp_path: Path) -> None:
 
     saved = MetricsAnalyzer.load_history(str(history_path))
     assert [r.epoch for r in saved.epochs] == [1, 2]
-    assert not history_path.with_name(f"{history_path.name}.tmp").exists()
+    assert list(history_path.parent.glob("*.tmp")) == []
+
+
+def test_interrupted_checkpoint_save_leaves_the_run_not_done(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Validates that a process killed while saving the checkpoint leaves no
+    checkpoint file and no temporary file, so `is_done` stays False and a
+    restarted shard trains the run again instead of skipping it."""
+    trainer, _ = _build_history_trainer(tmp_path, nn.BCEWithLogitsLoss(), eval_every=1)
+
+    def partial_save(obj: object, path: str) -> None:
+        with open(path, "wb") as handle:
+            handle.write(b"partial")
+        raise RuntimeError("killed during save")
+
+    monkeypatch.setattr(torch, "save", partial_save)
+
+    with pytest.raises(RuntimeError, match="killed during save"):
+        trainer.train()
+
+    checkpoint = Path(trainer.layout.checkpoint_path(trainer.spec))
+    assert not trainer.layout.is_done(trainer.spec)
+    assert list(checkpoint.parent.glob("*")) == []
