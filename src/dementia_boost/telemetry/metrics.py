@@ -263,6 +263,7 @@ class MetricsAnalyzer:
         cohort: str,
         configuration: Mapping[str, Any],
         subject_ids: Sequence[str] | None = None,
+        fold_subject_ids: Mapping[int, Sequence[str]] | None = None,
     ) -> None:
         """Serializes evaluation metrics and aggregate statistics to a JSON file.
 
@@ -270,12 +271,16 @@ class MetricsAnalyzer:
         - `cohort`: the cohort the metrics were measured on ("val" or "test"),
           so a consumer can refuse metrics from the wrong cohort.
         - `configuration`: the configuration the runs belong to (its ID, label,
-          and spec without the seed), so a report can group results and refuse
-          to mix splits without reading file names.
+          and spec without the run-only fields), so a report can group results
+          and refuse to mix splits without reading file names.
         - `subject_ids`: the subject of each slice, in the order of every run's
-          `y_true` and `y_prob`, or null when not given.
+          `y_true` and `y_prob`, when every run shares one list (the test
+          cohort); null otherwise or when not given.
+        - `fold_subject_ids`: per fold (keys are the fold numbers as strings),
+          the subject of each slice of that fold's runs; null when not given.
         - `aggregated_statistics`: mapping metric names to summary statistics.
-        - `individual_runs`: list of per-run evaluation metric dictionaries.
+        - `individual_runs`: list of per-run evaluation metric dictionaries,
+          each with its seed and fold.
 
         Args:
             individual_results: List of per-run EvaluationResult objects.
@@ -284,12 +289,18 @@ class MetricsAnalyzer:
             cohort: Name of the cohort the results were computed on.
             configuration: The configuration payload of the evaluated runs.
             subject_ids: Optional subject of each evaluated slice, in slice
-                order.
+                order, shared by every run.
+            fold_subject_ids: Optional subjects of each fold's slices.
         """
         payload = {
             "cohort": cohort,
             "configuration": dict(configuration),
             "subject_ids": list(subject_ids) if subject_ids is not None else None,
+            "fold_subject_ids": (
+                {str(fold): list(ids) for fold, ids in fold_subject_ids.items()}
+                if fold_subject_ids is not None
+                else None
+            ),
             "aggregated_statistics": {k: asdict(v) for k, v in aggregated.items()},
             "individual_runs": [asdict(res) for res in individual_results],
         }

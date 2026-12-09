@@ -122,61 +122,117 @@ def test_results_are_saved_per_cohort_with_the_configuration(
         assert set(payload["aggregated_statistics"]) >= {"auc", "accuracy"}
 
 
-def test_results_carry_the_subject_of_each_slice(tmp_path: Path) -> None:
-    """Given the subjects in slice order, each cohort's file stores them once,
-    so metrics can be computed per patient; without them the field is null."""
-    layout = ResultsLayout(str(tmp_path / "results"))
-    spec = build_spec("baseline", seed=1)
+def _two_fold_results(tmp_path: Path) -> dict[str, list]:
+    """Evaluates one checkpoint per fold, the results marked with their fold."""
     evaluator = ModelEvaluator(_model(), torch.device("cpu"))
     loaders = {"val": _loader(1), "test": _loader(2)}
-    results = evaluate_checkpoints(evaluator, _checkpoints(tmp_path, n=1), loaders)
+    results = evaluate_checkpoints(evaluator, _checkpoints(tmp_path, n=2), loaders)
+    for cohort_results in results.values():
+        for fold, result in enumerate(cohort_results):
+            result.fold = fold
+    return results
+
+
+def _subjects(prefix: str) -> list[str]:
+    """Twelve slice subjects, two slices per subject."""
+    return [f"{prefix}_{i // 2:04d}" for i in range(12)]
+
+
+def test_results_carry_the_subjects_of_each_fold(tmp_path: Path) -> None:
+    """Given each fold's subjects in slice order, a cohort's file stores them
+    per fold, and once at the top when every fold shares them (test); without
+    them both fields are null."""
+    layout = ResultsLayout(str(tmp_path / "results"))
+    spec = build_spec("baseline", seed=1)
+    results = _two_fold_results(tmp_path)
     subjects = {
-        cohort: [f"OAS2_{i // 2:04d}" for i in range(len(results[cohort][0].y_true))]
-        for cohort in loaders
+        fold: {"val": _subjects(f"VAL{fold}"), "test": _subjects("TEST")}
+        for fold in (0, 1)
     }
 
     with_subjects = save_configuration_results(layout, spec, results, subjects)
-    payload = json.loads(Path(with_subjects["test"]).read_text())
-    assert payload["subject_ids"] == subjects["test"]
+    test = json.loads(Path(with_subjects["test"]).read_text())
+    val = json.loads(Path(with_subjects["val"]).read_text())
+    assert test["subject_ids"] == _subjects("TEST")
+    assert val["subject_ids"] is None
+    assert val["fold_subject_ids"] == {
+        "0": _subjects("VAL0"),
+        "1": _subjects("VAL1"),
+    }
 
-    without = save_configuration_results(layout, spec, results)
-    assert json.loads(Path(without["val"]).read_text())["subject_ids"] is None
+    without = json.loads(
+        Path(save_configuration_results(layout, spec, results)["val"]).read_text()
+    )
+    assert without["subject_ids"] is None and without["fold_subject_ids"] is None
 
 
 def test_subjects_that_do_not_match_the_slices_are_refused(tmp_path: Path) -> None:
-    """A subject list of another length than the labels belongs to other data."""
+    """A fold's subject list of another length than its runs' labels, or a
+    run of a fold without subjects, belongs to other data."""
     layout = ResultsLayout(str(tmp_path / "results"))
-    evaluator = ModelEvaluator(_model(), torch.device("cpu"))
-    loaders = {"val": _loader(1), "test": _loader(2)}
-    results = evaluate_checkpoints(evaluator, _checkpoints(tmp_path, n=1), loaders)
+    results = _two_fold_results(tmp_path)
+    short = {fold: {"val": ["OAS2_0001"], "test": ["OAS2_0001"]} for fold in (0, 1)}
+    one_fold = {0: {"val": _subjects("V"), "test": _subjects("T")}}
 
-    with pytest.raises(ValueError, match="slices"):
-        save_configuration_results(
-            layout,
-            build_spec("baseline", seed=1),
-            results,
-            {"val": ["OAS2_0001"], "test": ["OAS2_0001"]},
-        )
+    for subjects in (short, one_fold):
+        with pytest.raises(ValueError, match="slices"):
+            save_configuration_results(
+                layout, build_spec("baseline", seed=1), results, subjects
+            )
 
 
 class TestEvaluateParadigm:
     """Validates evaluating every configuration of a paradigm."""
 
-    def _evaluate(self, layout: ResultsLayout, calls: list[RunSpec]):
-        """Runs `evaluate_paradigm` with a recording model builder."""
+    def _evaluate(
+        self,
+        layout: ResultsLayout,
+        calls: list[RunSpec],
+        folds_asked: list[int] | None = None,
+    ):
+        """Runs `evaluate_paradigm` with a recording model builder and fold
+        loaders whose validation data differ per fold."""
 
         def build_model(spec: RunSpec) -> nn.Module:
             calls.append(spec)
             return _model()
 
+        def fold_loaders(fold: int) -> dict[str, DataLoader]:
+            if folds_asked is not None:
+                folds_asked.append(fold)
+            return {"val": _loader(10 + fold), "test": _loader(2)}
+
         return evaluate_paradigm(
             layout,
             "baseline",
             build_model,
-            {"val": _loader(1), "test": _loader(2)},
+            fold_loaders,
             torch.device("cpu"),
             logging.getLogger("test_evaluate_paradigm"),
         )
+
+    def test_each_run_is_evaluated_on_its_own_fold(self, tmp_path: Path) -> None:
+        """Runs of two folds of one configuration share its results file, each
+        scored on its fold's validation cohort and on the shared test cohort,
+        and each fold's loaders are built once."""
+        layout = ResultsLayout(str(tmp_path))
+        specs = [
+            build_spec("baseline", seed=1, fold=1),
+            build_spec("baseline", seed=1, fold=0),
+            build_spec("baseline", seed=2, fold=1),
+        ]
+        for spec in specs:
+            _train_run(layout, spec, 0)
+        folds_asked: list[int] = []
+
+        outcome = self._evaluate(layout, [], folds_asked)
+
+        (results,) = outcome.values()
+        assert sorted(folds_asked) == [0, 1]
+        assert [(r.fold, r.seed) for r in results["val"]] == [(0, 1), (1, 1), (1, 2)]
+        val_labels_by_fold = {r.fold: r.y_true for r in results["val"]}
+        assert val_labels_by_fold[0] != val_labels_by_fold[1]
+        assert len({tuple(r.y_true) for r in results["test"]}) == 1
 
     def test_each_configuration_gets_its_own_results_with_its_own_runs(
         self, tmp_path: Path

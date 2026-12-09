@@ -119,27 +119,33 @@ class TestSelectBackbone:
     """Validates resolving the selected baseline to its spec."""
 
     def _evaluated_baseline(
-        self, layout: ResultsLayout, aucs: dict[int, float], **spec_overrides
+        self,
+        layout: ResultsLayout,
+        aucs: dict[tuple[int, int], float],
+        **spec_overrides,
     ) -> str:
-        """Writes histories and a validation results file for baseline seeds.
+        """Writes histories and a validation results file for baseline runs.
 
         Args:
             layout: Layout to write into.
-            aucs: Validation AUC per seed.
-            **spec_overrides: Spec fields shared by the seeds (another
+            aucs: Validation AUC per (fold, seed).
+            **spec_overrides: Spec fields shared by the runs (another
                 configuration).
 
         Returns:
             The configuration ID of the written baseline.
         """
-        specs = [build_spec("baseline", seed=s, **spec_overrides) for s in aucs]
-        for spec in specs:
+        specs = {
+            key: build_spec("baseline", fold=key[0], seed=key[1], **spec_overrides)
+            for key in aucs
+        }
+        for spec in specs.values():
             path = Path(layout.history_path(spec))
             path.parent.mkdir(parents=True, exist_ok=True)
             MetricsAnalyzer.save_history(
                 TrainingHistory(spec=spec, epochs=[], extras={}), str(path)
             )
-        configuration = config_id(specs[0])
+        configuration = config_id(next(iter(specs.values())))
         results = Path(layout.metrics_path("baseline", configuration, "val"))
         results.parent.mkdir(parents=True, exist_ok=True)
         results.write_text(
@@ -147,7 +153,8 @@ class TestSelectBackbone:
                 {
                     "cohort": "val",
                     "individual_runs": [
-                        _run(run_id(spec), auc=aucs[spec.seed]) for spec in specs
+                        _run(run_id(spec), auc=aucs[key], fold=key[0], seed=key[1])
+                        for key, spec in specs.items()
                     ],
                 }
             )
@@ -156,54 +163,73 @@ class TestSelectBackbone:
 
     def test_returns_the_spec_of_the_best_validation_run(self, tmp_path: Path) -> None:
         """The spec carries everything needed to find the checkpoint and to set
-        the heads' `backbone_id`."""
+        the heads' `backbone_id` and fold."""
         layout = ResultsLayout(str(tmp_path))
-        self._evaluated_baseline(layout, {1: 0.6, 2: 0.9, 3: 0.7})
+        self._evaluated_baseline(layout, {(0, 1): 0.6, (0, 2): 0.9, (0, 3): 0.7})
 
-        spec = select_backbone(layout)
+        spec = select_backbone(layout, 0)
 
-        assert spec == build_spec("baseline", seed=2)
-        assert layout.checkpoint_path(spec).endswith("seed_2.pt")
+        assert spec == build_spec("baseline", fold=0, seed=2)
+        assert layout.checkpoint_path(spec).endswith("fold_0/seed_2.pt")
+
+    def test_each_fold_selects_among_its_own_runs(self, tmp_path: Path) -> None:
+        """A fold's backbone is the best run validated on that fold, even when
+        another fold has a better validation score."""
+        layout = ResultsLayout(str(tmp_path))
+        self._evaluated_baseline(
+            layout, {(0, 1): 0.6, (0, 2): 0.7, (1, 1): 0.95, (1, 2): 0.8}
+        )
+
+        assert select_backbone(layout, 0) == build_spec("baseline", fold=0, seed=2)
+        assert select_backbone(layout, 1) == build_spec("baseline", fold=1, seed=1)
+
+    def test_a_fold_without_runs_raises(self, tmp_path: Path) -> None:
+        """A fold that has no evaluated baseline cannot get a backbone."""
+        layout = ResultsLayout(str(tmp_path))
+        self._evaluated_baseline(layout, {(0, 1): 0.6})
+
+        with pytest.raises(ValueError, match="fold 3"):
+            select_backbone(layout, 3)
 
     def test_an_explicit_configuration_is_used(self, tmp_path: Path) -> None:
         """With several evaluated baselines, naming one selects within it."""
         layout = ResultsLayout(str(tmp_path))
-        first = self._evaluated_baseline(layout, {1: 0.6, 2: 0.9})
-        self._evaluated_baseline(layout, {1: 0.99, 2: 0.5}, lr=5e-4)
+        first = self._evaluated_baseline(layout, {(0, 1): 0.6, (0, 2): 0.9})
+        self._evaluated_baseline(layout, {(0, 1): 0.99, (0, 2): 0.5}, lr=5e-4)
 
-        assert select_backbone(layout, first).seed == 2
+        assert select_backbone(layout, 0, first).seed == 2
 
     def test_several_baselines_without_a_choice_raise(self, tmp_path: Path) -> None:
         """Picking between configurations silently would be a hidden decision."""
         layout = ResultsLayout(str(tmp_path))
-        self._evaluated_baseline(layout, {1: 0.6})
-        self._evaluated_baseline(layout, {1: 0.7}, lr=5e-4)
+        self._evaluated_baseline(layout, {(0, 1): 0.6})
+        self._evaluated_baseline(layout, {(0, 1): 0.7}, lr=5e-4)
 
         with pytest.raises(ValueError, match="configuration"):
-            select_backbone(layout)
+            select_backbone(layout, 0)
 
     def test_no_evaluated_baseline_says_what_to_run(self, tmp_path: Path) -> None:
         """Without validation results the error names the script to run."""
         with pytest.raises(FileNotFoundError, match="evaluate_baseline"):
-            select_backbone(ResultsLayout(str(tmp_path)))
+            select_backbone(ResultsLayout(str(tmp_path)), 0)
 
     def test_a_selected_run_without_a_history_raises(self, tmp_path: Path) -> None:
         """A results file naming a run that has no history is inconsistent."""
         layout = ResultsLayout(str(tmp_path))
-        configuration = self._evaluated_baseline(layout, {1: 0.6, 2: 0.9})
-        Path(layout.history_path(build_spec("baseline", seed=2))).unlink()
+        configuration = self._evaluated_baseline(layout, {(0, 1): 0.6, (0, 2): 0.9})
+        Path(layout.history_path(build_spec("baseline", fold=0, seed=2))).unlink()
 
         with pytest.raises(ValueError, match="history"):
-            select_backbone(layout, configuration)
+            select_backbone(layout, 0, configuration)
 
     def test_test_results_cannot_drive_the_choice(self, tmp_path: Path) -> None:
         """A validation file that is really marked as test is refused."""
         layout = ResultsLayout(str(tmp_path))
-        configuration = self._evaluated_baseline(layout, {1: 0.6, 2: 0.9})
+        configuration = self._evaluated_baseline(layout, {(0, 1): 0.6, (0, 2): 0.9})
         path = Path(layout.metrics_path("baseline", configuration, "val"))
         payload = json.loads(path.read_text())
         payload["cohort"] = "test"
         path.write_text(json.dumps(payload))
 
         with pytest.raises(ValueError, match="validation"):
-            select_backbone(layout, configuration)
+            select_backbone(layout, 0, configuration)

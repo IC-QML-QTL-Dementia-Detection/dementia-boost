@@ -173,6 +173,21 @@ def read_split_id(results_dir: str) -> str:
     return read_manifest(os.path.join(results_dir, MANIFEST_NAME))["split_id"]
 
 
+def read_n_folds(results_dir: str) -> int:
+    """Reads the number of cross-validation folds of the split on disk.
+
+    Args:
+        results_dir: Directory holding the slices and the manifest.
+
+    Returns:
+        The `n_folds` recorded in the manifest.
+
+    Raises:
+        FileNotFoundError: If the manifest does not exist.
+    """
+    return read_manifest(os.path.join(results_dir, MANIFEST_NAME))["n_folds"]
+
+
 def write_manifest(path: str, manifest: Mapping[str, Any]) -> None:
     """Writes the manifest atomically, through a temporary file.
 

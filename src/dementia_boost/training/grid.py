@@ -29,6 +29,7 @@ the backbone, the split, the seeds, and per cell its `config_id` and the values
 its table varies, so analysis can select the configurations of a study.
 """
 
+import argparse
 import dataclasses
 import glob
 import itertools
@@ -224,6 +225,24 @@ def parse_shard(text: str) -> tuple[int, int]:
     if not 0 <= index < count:
         raise ValueError(f"A shard i/k needs 0 <= i < k, got {text!r}.")
     return index, count
+
+
+def shard_argument(text: str) -> tuple[int, int]:
+    """Parses a `--shard i/k` command-line value, for argparse's `type`.
+
+    Args:
+        text: The argument as typed, `i/k`.
+
+    Returns:
+        The pair `(index, count)`.
+
+    Raises:
+        argparse.ArgumentTypeError: If the text is not a valid shard.
+    """
+    try:
+        return parse_shard(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
 
 
 def shard(specs: Sequence[RunSpec], index: int, count: int) -> list[RunSpec]:

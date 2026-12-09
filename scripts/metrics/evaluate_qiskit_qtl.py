@@ -105,19 +105,16 @@ def main() -> None:
     logger.info(f"Target PyTorch Device: {device}")
 
     loader_manager = OasisDataLoader(batch_size=DEFAULT_BATCH_SIZE)
-    loaders = {
-        cohort: loader_manager.get_data_loader(cohort) for cohort in ("val", "test")
-    }
 
     outcome = evaluate_paradigm(
         ResultsLayout(),
         Paradigm.QISKIT_QTL,
         build_model,
-        loaders,
+        loader_manager.evaluation_loaders,
         device,
         logger,
         configuration=arguments.config,
-        subjects={cohort: loader_manager.get_subject_ids(cohort) for cohort in loaders},
+        fold_subjects=loader_manager.evaluation_subjects,
     )
     if not outcome:
         logger.error(

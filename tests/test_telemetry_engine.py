@@ -222,10 +222,12 @@ class TestMetricsAnalyzerSaveToJson:
             "cohort",
             "configuration",
             "subject_ids",
+            "fold_subject_ids",
             "aggregated_statistics",
             "individual_runs",
         }
         assert payload["subject_ids"] is None
+        assert payload["fold_subject_ids"] is None
         assert payload["cohort"] == "val"
         assert payload["configuration"] == configuration
         assert payload["individual_runs"][0]["run_id"] == "run_json"

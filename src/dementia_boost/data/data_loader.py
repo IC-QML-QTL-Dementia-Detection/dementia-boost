@@ -108,6 +108,36 @@ class OasisDataLoader:
         directory, subjects = self._resolve(cohort, fold)
         return OasisDataset(directory, subjects=subjects).subject_ids()
 
+    def evaluation_loaders(self, fold: int) -> dict[str, DataLoader]:
+        """Returns the loaders a fold's checkpoints are evaluated on.
+
+        Args:
+            fold: The fold.
+
+        Returns:
+            The fold's validation loader under "val" and the shared test loader
+            under "test", neither shuffled.
+        """
+        return {
+            "val": self.get_data_loader("val", fold),
+            "test": self.get_data_loader("test"),
+        }
+
+    def evaluation_subjects(self, fold: int) -> dict[str, list[str]]:
+        """Lists the subject of every slice of `evaluation_loaders(fold)`.
+
+        Args:
+            fold: The fold.
+
+        Returns:
+            Per cohort ("val", "test"), one Subject ID per slice in loading
+            order.
+        """
+        return {
+            "val": self.get_subject_ids("val", fold),
+            "test": self.get_subject_ids("test"),
+        }
+
     def _resolve(self, cohort: str, fold: int | None) -> tuple[str, list[str] | None]:
         """Finds the directory and the subjects of a cohort of a fold.
 
