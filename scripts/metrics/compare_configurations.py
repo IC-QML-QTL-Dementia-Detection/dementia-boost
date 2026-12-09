@@ -1,18 +1,21 @@
 """Compares two configurations seed by seed on the test and validation cohorts.
 
-For every seed both configurations ran, the difference `first - second` of each
-metric is taken, and the script reports wins and losses, the median difference,
-the Hodges-Lehmann estimate with a 95% interval, and the Wilcoxon signed-rank
-p-value, raw and Holm-adjusted over the metrics (see
-`dementia_boost.telemetry.statistics`). Test comes first; validation is the
-development cohort. Every run is scored on the same patients, so this measures
-the noise of the seed, not of the patients.
+Each seed's metric is first averaged over its folds (seeds that did not run
+every fold are left out); for every seed both configurations ran, the
+difference `first - second` of each fold-averaged metric is taken, and the
+script reports wins and losses, the median difference, the Hodges-Lehmann
+estimate with a 95% interval, and the Wilcoxon signed-rank p-value, raw and
+Holm-adjusted over the metrics (see `dementia_boost.telemetry.statistics`).
+Test comes first; validation is the development cohort. Both configurations
+are scored on the same patients, so this measures the noise of the seed, not
+of the patients.
 
-`--patients` adds the patient-level view: each run's slice probabilities are
-averaged per patient, the seed-mean metric is computed over the patients, and a
-class-stratified bootstrap over the patients gives a 95% interval for each
-configuration and for their difference. It needs results files evaluated with
-subject IDs.
+`--patients` adds the patient-level view: each seed's slice probabilities are
+averaged per patient (on test over the seed's fold models, on validation each
+patient from the fold that validated it), the seed-mean metric is computed over
+the patients, and a class-stratified bootstrap over the patients gives a 95%
+interval for each configuration and for their difference. It needs results
+files evaluated with subject IDs.
 
     uv run scripts/metrics/compare_configurations.py FIRST_CONFIG SECOND_CONFIG
     uv run scripts/metrics/compare_configurations.py ed2f03b85c3f 62d37719d958 \\
@@ -70,8 +73,9 @@ def format_comparison(result: dict[str, Any]) -> str:
         A heading line and one table row per metric.
     """
     lines = [
-        f"{result['cohort']}: {result['pairs']} paired seeds "
-        f"(same initial weights: {result['same_initial_weights']})",
+        f"{result['cohort']}: {result['pairs']} paired seeds, each averaged over "
+        f"{result['folds']} folds (same initial weights: "
+        f"{result['same_initial_weights']})",
         "| Metric | Wins | Losses | Ties | Median diff | Hodges-Lehmann (95% CI) "
         "| p | p (Holm) |",
         "|" + " :-- |" * 8,

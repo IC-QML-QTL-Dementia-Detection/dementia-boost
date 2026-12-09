@@ -65,7 +65,7 @@ _CONFIGURATIONS = [
 ]
 
 # Aer's mistakes depend on the gate types, and re-uploading adds none, so every
-# block with the paper's embedding and every embedding with the paper's block
+# block with the angle embedding and every embedding with the paper's block
 # put each gate in front of the parity check.
 _GATE_COVERING = sorted(
     {(DEFAULT_EMBEDDING, block) for block in BLOCKS}

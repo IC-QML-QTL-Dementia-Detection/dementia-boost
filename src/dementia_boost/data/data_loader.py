@@ -13,15 +13,18 @@ from torch.utils.data import DataLoader
 from torchvision import transforms
 
 from dementia_boost.data.dataset import OasisDataset
-from dementia_boost.data.split import COHORT_NAMES
+from dementia_boost.data.split import COHORT_NAMES, DEV_DIRECTORY, TEST_DIRECTORY
 from dementia_boost.data.split_guards import verify_split_layout
+from dementia_boost.data.split_manifest import fold_split_of
 
 
 class OasisDataLoader:
     """Data loader factory for the processed NIfTI slice tensors.
 
     Loads pre-processed serialized tensors (`.pt`) written by
-    `OasisDataProcessor` and applies the resize and normalization transforms.
+    `OasisDataProcessor` (`dev/` and `test/`), selects the subjects of a fold's
+    cohort from the split manifest, and applies the resize and normalization
+    transforms.
 
     Attributes:
         RESULTS_PATH: Base directory where processed data is stored.
@@ -38,57 +41,54 @@ class OasisDataLoader:
         """
         self._batch_size = batch_size
 
-    def get_data_loader(self, cohort: str = "train") -> DataLoader:
-        """Creates and returns a PyTorch DataLoader for the specified cohort.
+    def get_data_loader(
+        self, cohort: str = "train", fold: int | None = None
+    ) -> DataLoader:
+        """Creates and returns a PyTorch DataLoader for a cohort of a fold.
 
-        Loads pre-processed `.pt` tensor files from `RESULTS_PATH/<cohort>/`.
-        Before returning, it verifies the whole layout against
-        `split_manifest.json`, so a stale or leaky directory is never loaded.
+        The test cohort is `RESULTS_PATH/test/`, shared by every fold. The
+        training and validation cohorts of fold i are the files of
+        `RESULTS_PATH/dev/` whose subjects train or validate in fold i, as the
+        manifest records. Before returning, the whole layout and the folds are
+        verified against `split_manifest.json`, so a stale or leaky layout is
+        never loaded.
 
         Args:
             cohort: One of "train", "val", or "test". Only the training cohort
                 is shuffled. Defaults to "train".
+            fold: The fold, required for "train" and "val" and ignored for
+                "test".
 
         Returns:
             A PyTorch DataLoader configured with the dataset, batch size,
             shuffling, and memory pinning.
 
         Raises:
-            ValueError: If `cohort` is not one of the three cohort names.
-            FileNotFoundError: If the cohort directory is missing or empty, or
-                the split manifest does not exist.
-            SplitIntegrityError: If the cohort files do not match the manifest
-                or two cohorts share a subject.
+            ValueError: If `cohort` is not one of the three cohort names, or a
+                training or validation cohort is asked for without a valid
+                fold.
+            FileNotFoundError: If the slices are missing, or the split manifest
+                does not exist.
+            SplitIntegrityError: If the slices do not match the manifest or the
+                folds are not a valid scheme.
         """
-        if cohort not in COHORT_NAMES:
-            raise ValueError(
-                f"Unknown cohort {cohort!r}; expected one of {COHORT_NAMES}"
-            )
-        is_train = cohort == "train"
+        directory, subjects = self._resolve(cohort, fold)
         use_pin_memory = torch.cuda.is_available() or torch.backends.mps.is_available()
 
-        dir_path = os.path.join(self.RESULTS_PATH, cohort)
-
-        if not os.path.exists(dir_path) or not os.listdir(dir_path):
-            raise FileNotFoundError(
-                f"Processed NIfTI data not found at {dir_path}. "
-                "Run OasisDataProcessor().process_and_save() first."
-            )
-        verify_split_layout(self.RESULTS_PATH)
-
         dataset = OasisDataset(
-            directory_path=dir_path,
+            directory_path=directory,
             transform=self._get_nifti_transform(),
+            subjects=subjects,
         )
 
         return DataLoader(
             dataset,
             batch_size=self._batch_size,
-            shuffle=is_train,
+            shuffle=cohort == "train",
             pin_memory=use_pin_memory,
         )
 
-    def get_subject_ids(self, cohort: str) -> list[str]:
+    def get_subject_ids(self, cohort: str, fold: int | None = None) -> list[str]:
         """Lists the subject of every slice of a cohort, in loading order.
 
         The validation and test loaders do not shuffle, so this is the order of
@@ -96,18 +96,88 @@ class OasisDataLoader:
 
         Args:
             cohort: One of "train", "val", or "test".
+            fold: The fold, required for "train" and "val" and ignored for
+                "test".
 
         Returns:
             One Subject ID per slice.
 
         Raises:
-            ValueError: If `cohort` is not one of the three cohort names.
+            ValueError: As for `get_data_loader`.
+        """
+        directory, subjects = self._resolve(cohort, fold)
+        return OasisDataset(directory, subjects=subjects).subject_ids()
+
+    def evaluation_loaders(self, fold: int) -> dict[str, DataLoader]:
+        """Returns the loaders a fold's checkpoints are evaluated on.
+
+        Args:
+            fold: The fold.
+
+        Returns:
+            The fold's validation loader under "val" and the shared test loader
+            under "test", neither shuffled.
+        """
+        return {
+            "val": self.get_data_loader("val", fold),
+            "test": self.get_data_loader("test"),
+        }
+
+    def evaluation_subjects(self, fold: int) -> dict[str, list[str]]:
+        """Lists the subject of every slice of `evaluation_loaders(fold)`.
+
+        Args:
+            fold: The fold.
+
+        Returns:
+            Per cohort ("val", "test"), one Subject ID per slice in loading
+            order.
+        """
+        return {
+            "val": self.get_subject_ids("val", fold),
+            "test": self.get_subject_ids("test"),
+        }
+
+    def _resolve(self, cohort: str, fold: int | None) -> tuple[str, list[str] | None]:
+        """Finds the directory and the subjects of a cohort of a fold.
+
+        Args:
+            cohort: One of "train", "val", or "test".
+            fold: The fold, required for "train" and "val".
+
+        Returns:
+            The directory to read and the subjects to keep (`None` for all).
+
+        Raises:
+            ValueError: If the cohort is unknown or the fold is missing or out
+                of range.
+            FileNotFoundError: If the directory is missing or empty, or the
+                manifest does not exist.
+            SplitIntegrityError: If the layout does not match the manifest.
         """
         if cohort not in COHORT_NAMES:
             raise ValueError(
                 f"Unknown cohort {cohort!r}; expected one of {COHORT_NAMES}"
             )
-        return OasisDataset(os.path.join(self.RESULTS_PATH, cohort)).subject_ids()
+        name = TEST_DIRECTORY if cohort == "test" else DEV_DIRECTORY
+        directory = os.path.join(self.RESULTS_PATH, name)
+        if not os.path.exists(directory) or not os.listdir(directory):
+            raise FileNotFoundError(
+                f"Processed NIfTI data not found at {directory}. "
+                "Run OasisDataProcessor().process_and_save() first."
+            )
+        manifest = verify_split_layout(self.RESULTS_PATH)
+        if cohort == "test":
+            return directory, None
+
+        n_folds = len(manifest["folds"])
+        if fold is None or not 0 <= fold < n_folds:
+            raise ValueError(
+                f"The {cohort} cohort needs a fold from 0 to {n_folds - 1}, "
+                f"got {fold!r}."
+            )
+        split = fold_split_of(manifest).fold(fold)
+        return directory, split.train if cohort == "train" else split.val
 
     def _get_nifti_transform(self) -> transforms.Compose:
         """Defines the transformation pipeline for raw NIfTI float tensors.

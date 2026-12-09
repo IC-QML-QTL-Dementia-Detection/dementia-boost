@@ -356,7 +356,8 @@ class MetricsVisualizer:
         seed does not distort the summary.
 
         Args:
-            history_dir: Directory holding one history JSON file per seed.
+            history_dir: Directory of one configuration's histories, one file
+                per run under its fold directory (`HISTORY_GLOB`).
             prefix: Prefix of the output filename.
             name: Name of the configuration in the title.
 
@@ -546,7 +547,7 @@ class MetricsVisualizer:
         """Stacks one per-epoch field of several histories into a matrix.
 
         Args:
-            histories: Training histories, one per seed.
+            histories: Training histories, one per run (every fold and seed).
             field: Name of the `EpochRecord` attribute to extract.
 
         Returns:

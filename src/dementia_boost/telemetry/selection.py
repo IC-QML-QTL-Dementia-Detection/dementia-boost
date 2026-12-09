@@ -59,12 +59,13 @@ def select_best_run(runs: Sequence[Mapping[str, Any]]) -> str:
     return str(best["run_id"])
 
 
-def select_best_validation_run(val_results_path: str) -> str:
+def select_best_validation_run(val_results_path: str, fold: int | None = None) -> str:
     """Selects the best run from a validation results JSON.
 
     Args:
         val_results_path: Path to the results file written by the evaluation
             script for the validation cohort of one configuration.
+        fold: Select among the runs of this fold only. Defaults to every run.
 
     Returns:
         The run ID of the best run on validation.
@@ -72,7 +73,7 @@ def select_best_validation_run(val_results_path: str) -> str:
     Raises:
         FileNotFoundError: If the file does not exist.
         ValueError: If the file was not computed on the validation cohort, has
-            no runs, or a run lacks a ranking metric.
+            no runs (of the fold), or a run lacks a ranking metric.
     """
     if not os.path.exists(val_results_path):
         raise FileNotFoundError(f"Validation results not found at: {val_results_path}")
@@ -85,30 +86,41 @@ def select_best_validation_run(val_results_path: str) -> str:
             f"{val_results_path} holds metrics for cohort {payload.get('cohort')!r}; "
             "selection reads validation metrics only."
         )
-    return select_best_run(payload.get("individual_runs", []))
+    runs = payload.get("individual_runs", [])
+    if fold is not None:
+        runs = [run for run in runs if run.get("fold") == fold]
+        if not runs:
+            raise ValueError(f"{val_results_path} has no runs of fold {fold}.")
+    return select_best_run(runs)
 
 
-def select_backbone(layout: ResultsLayout, configuration: str | None = None) -> RunSpec:
-    """Selects the baseline run to build transfer learning heads on.
+def select_backbone(
+    layout: ResultsLayout, fold: int, configuration: str | None = None
+) -> RunSpec:
+    """Selects the baseline run of a fold to build transfer learning heads on.
 
     Reads the validation results of one baseline configuration, picks the best
-    run with `select_best_run`, and returns that run's spec (found through its
-    history). The spec gives the checkpoint path and the heads' `backbone_id`.
+    run of the fold with `select_best_run` (each fold's baseline is validated on
+    that fold's validation cohort), and returns that run's spec (found through
+    its history). The spec gives the checkpoint path and the heads'
+    `backbone_id` and fold.
 
     Args:
         layout: The results layout to read from.
+        fold: The cross-validation fold.
         configuration: The `config_id` of the baseline configuration to select
             within. Optional when exactly one baseline configuration has
             validation results.
 
     Returns:
-        The spec of the selected baseline run.
+        The spec of the selected baseline run of the fold.
 
     Raises:
         FileNotFoundError: If no baseline has validation results yet.
         ValueError: If several baseline configurations have validation results
             and none was named, if the results are not from the validation
-            cohort, or if the selected run has no history.
+            cohort, the fold has no evaluated run, or the selected run has no
+            history.
     """
     if configuration is None:
         configurations = layout.configs_with_metrics(
@@ -127,7 +139,8 @@ def select_backbone(layout: ResultsLayout, configuration: str | None = None) -> 
         configuration = configurations[0]
 
     selected = select_best_validation_run(
-        layout.metrics_path(Paradigm.BASELINE, configuration, VALIDATION_COHORT)
+        layout.metrics_path(Paradigm.BASELINE, configuration, VALIDATION_COHORT),
+        fold,
     )
     for history in load_runs(layout, Paradigm.BASELINE, configuration):
         if history.run_id == selected:

@@ -13,7 +13,7 @@ The core hypothesis is that a **Dressed Quantum Neural Network (DQNN)**, compose
 The 12-month plan (`docs/qtl_research_goals_activities.md`) has six activities: reproduce the paper's model (A1), implement alternative feature maps such as the $ZZ$-Feature Map (A2), optimise how the features are delivered to the circuit (A3), run on IBM quantum hardware (A4), measure noise resilience (A5), and write up the results (A6).
 
 - **A1, done.** OASIS-II ETL with a deterministic patient-level split, the LeNet baseline, classical transfer learning (CTL), and the Dressed Quantum Network on Qiskit, each over 100 seeds. A Hadamard layer precedes the RZ embedding, because the circuit as drawn in the paper is a constant function (`docs/architecture.md`, section 3.1). Results below.
-- **A2, in progress.** The RX embedding and the ZZ feature map (full and nearest-neighbour) run on the Qiskit head. Results below.
+- **A2, in progress.** The RX embedding and the ZZ feature map (full and nearest-neighbour) run on the Qiskit head. Results below. The parameter study over embeddings, Ansätze, re-uploading, qubits, layers, and the circuit learning rate runs with patient-grouped cross-validation (five folds) and a fixed test cohort; its results are not in yet.
 
 ---
 
@@ -25,7 +25,7 @@ The code under `src/dementia_boost` is split into layers with one responsibility
 
 ## Activity 1 Results
 
-The numbers below come from 100 seeds per paradigm on one patient-level split of the OASIS-II subset (76 training, 19 validation, and 41 test subjects; 698, 171, and 365 slices). Each paradigm has one configuration: learning rate 1e-4, 100 epochs, and for the quantum head 6 qubits and 4 layers. The transfer-learning heads use the baseline backbone selected on validation. Every cell is the mean ± standard deviation across seeds, and the last two columns are the change of each paradigm's mean against the baseline's mean, in percent. The values come from `data/results/metrics/comparative_report.json`.
+The numbers below come from 100 seeds per paradigm on one patient-level split of the OASIS-II subset (76 training, 19 validation, and 41 test subjects; 698, 171, and 365 slices). They were produced with that single split, before the code moved to cross-validation (Quickstart, section 2); the test cohort of the cross-validation scheme is the same 41 subjects, so new results stay comparable on test. Each paradigm has one configuration: learning rate 1e-4, 100 epochs, and for the quantum head 6 qubits and 4 layers. The transfer-learning heads use the baseline backbone selected on validation. Every cell is the mean ± standard deviation across seeds, and the last two columns are the change of each paradigm's mean against the baseline's mean, in percent. The values come from `data/results/metrics/comparative_report.json`.
 
 > [!IMPORTANT]
 > **These results do not reproduce the base paper.** The paper reports 73.1% accuracy for the baseline, 86.4% for CTL, and 91.3% for QTL. Under the protocol used here, all three paradigms stay between 59% and 63% accuracy on test, and predicting the majority class (Nondemented) for every slice already gives 55.9%. We report the numbers as measured, and the next section lists the points where we deviate from the paper and why.
@@ -78,11 +78,11 @@ The report also gives the percentage changes against CTL. Relative changes of sm
 We could not reproduce the paper's numbers with its description, and we changed two things that we found to be incorrect:
 
 - **The circuit as drawn is a constant function.** Starting from the all-zero state, the paper's gate sequence (RZ, CNOT, CRY) never leaves that state up to a global phase, so every expectation value is 1 for all inputs and weights and the head can only learn a bias. We added a Hadamard layer before the embedding rotation (`docs/architecture.md`, section 3.1).
-- **Models were chosen on the test set.** The paper picks the 6-qubit, 4-layer configuration because it had the highest test accuracy among 24, and reports the best-performing of several classical initialisations. We train on a train cohort, monitor and select on a separate validation cohort, and use the test cohort only to report. The split is by patient, deterministic, stratified by class, recorded in `split_manifest.json`, and checked whenever the data is loaded. We also report the mean and standard deviation over 100 seeds instead of the best run.
+- **Models were chosen on the test set.** The paper picks the 6-qubit, 4-layer configuration because it had the highest test accuracy among 24, and reports the best-performing of several classical initialisations. We train on a train cohort, monitor and select on a separate validation cohort, and use the test cohort only to report. The split is by patient, deterministic, stratified by class, recorded in `split_manifest.json`, and checked whenever the data is loaded. We also report the mean and standard deviation over 100 seeds instead of the best run. The code now selects on five validation folds instead of one (Quickstart, section 2), so a choice no longer rests on 19 subjects.
 
-### Reproducing and Reading the Numbers
+### Reading the Numbers
 
-The scripts of the Quickstart reproduce every number above: the split is set by the constants of `scripts/etl_pipeline.py` (seed 42, test ratio 0.3, validation ratio 0.2, subjects `OAS2_0001` and `OAS2_0002` pinned to train), the backbone is the baseline with the best validation AUC-ROC (then F1, then lowest log loss), and `uv run scripts/list_runs.py` shows every configuration and run behind a table. The standard deviation is across seeds only; it does not include the uncertainty from the small test cohort, so it understates how much the numbers would move on a different split.
+The numbers above came from a single split: seed 42, test ratio 0.3, validation ratio 0.2 of the non-test subjects, subjects `OAS2_0001` and `OAS2_0002` pinned to train, and the backbone with the best validation AUC-ROC (then F1, then lowest log loss). The current scripts split the non-test subjects into folds instead, so they reproduce the test cohort but not this training and validation split. The standard deviation is across seeds only; it does not include the uncertainty from the small test cohort, so it understates how much the numbers would move on a different split.
 
 ---
 
@@ -136,59 +136,70 @@ uv sync
 
 There is no need to activate the environment: run every script and tool through `uv run` (for example `uv run pytest`).
 
-### 2. ETL and Split
+### 2. ETL, Test Cohort, and Folds
 
 ```bash
-# Raw NIfTI volumes to 2D slice tensors, split by patient into train / val / test,
-# and data/results/split_manifest.json
+# Raw NIfTI volumes to 2D slice tensors: a fixed test cohort in test/, every
+# other patient in dev/, five cross-validation folds of the dev patients, and
+# data/results/split_manifest.json
 uv run scripts/etl_pipeline.py
+uv run scripts/etl_pipeline.py --folds 2       # fewer folds for a small sample
 
-# Check that no patient is in more than one cohort (exit status 1 if one is)
+# Check that no patient is in both dev and test and that the folds match the
+# manifest (exit status 1 otherwise)
 uv run scripts/audit_cohorts.py
 ```
 
-The split is set by the constants at the top of `scripts/etl_pipeline.py`: the seed, the test ratio (0.3), the validation ratio (0.2 of the non-test subjects), and `MANUAL_TRAIN_IDS` / `MANUAL_TEST_IDS`, which pin canonical subject IDs such as `OAS2_0001` to a cohort (an unknown ID, a visit ID, or an ID in both lists is rejected). The ETL is safe to rerun: it writes into a staging directory first, the same arguments reproduce the same files, and unusable subjects are listed with a reason in the manifest. The data loader refuses cohorts that do not match the manifest.
+The test cohort is drawn first (30% of each class) and never changes with the folds. The other patients are dealt into `--folds` folds (default 5), stratified by class: fold i trains on every dev patient outside fold i and validates on fold i, so every dev patient validates exactly once. The patients pinned to training by `MANUAL_TRAIN_IDS` (`OAS2_0001` and `OAS2_0002`, which hold most of the images of their class) train in every fold and validate in none; `MANUAL_TEST_IDS` pins patients to test. An unknown ID, a visit ID, or an ID in both lists is rejected. Every validation cohort needs both classes, so a small sample allows only a few folds (the 8-subject local sample allows 2).
+
+The ETL is safe to rerun: it writes into a staging directory first, the same arguments reproduce the same files, and unusable subjects are listed with a reason in the manifest. The data loader checks the files and the folds against the manifest before it returns any data.
 
 > [!IMPORTANT]
-> **Evaluation protocol.** Models are trained on `train` and monitored on `val`, and every choice (the backbone of the transfer-learning heads, the run highlighted in the isolated ROC curve and the confusion matrix) reads validation metrics only. The `test` cohort is never used to train or to choose; it is evaluated once per checkpoint and only reported.
+> **Evaluation protocol.** Every run trains on one fold's training cohort and is monitored on that fold's validation cohort. Every choice (each fold's backbone, the ranking of configurations, the run highlighted in the isolated ROC curve and the confusion matrix) reads validation metrics only, and a configuration is ranked on its validation metrics averaged over every fold and seed. The `test` cohort is never used to train or to choose; it is evaluated once per checkpoint and only reported.
 
 ### 3. Training
 
 ```bash
-uv run scripts/training/train_baseline.py
-uv run scripts/metrics/evaluate_baseline.py        # its validation metrics select the backbone
-uv run scripts/training/train_ctl_multiseed.py     # heads on the backbone selected on validation
+uv run scripts/training/train_baseline.py          # 100 seeds on every fold
+uv run scripts/metrics/evaluate_baseline.py        # its validation metrics select each fold's backbone
+uv run scripts/training/train_ctl_multiseed.py     # 20 seeds per fold, on each fold's backbone
 uv run scripts/training/train_qiskit_qtl_multiseed.py
 
-# Qiskit head with another embedding: paper (default), rx, zz_feature_map,
-# zz_feature_map_linear; --seeds N runs only the first N seeds
-uv run scripts/training/train_qiskit_qtl_multiseed.py --ansatz zz_feature_map
+# Any training script can be split over processes: --shard i/k trains every k-th
+# run of its (fold, seed) list, restarted with the same i/k after an interruption
+for i in $(seq 0 7); do uv run scripts/training/train_baseline.py --shard $i/8 & done; wait
 
-# Qiskit head with another variational block: paper (default),
+# Qiskit head with another embedding: angle (default), rx, zz_feature_map,
+# zz_feature_map_linear; --seeds N runs only the first N seeds of each fold
+uv run scripts/training/train_qiskit_qtl_multiseed.py --embedding zz_feature_map
+
+# Qiskit head with another Ansatz (variational block): paper (default),
 # hardware_efficient_linear, hardware_efficient_ring, hardware_efficient_full,
 # strongly_entangling, trainable_zz; --reupload repeats the embedding before
 # every layer (data re-uploading)
-uv run scripts/training/train_qiskit_qtl_multiseed.py --block strongly_entangling --reupload
+uv run scripts/training/train_qiskit_qtl_multiseed.py --ansatz strongly_entangling --reupload
 
 # Qiskit head with the circuit weights at their own learning rate (the pre-net
 # and post-net keep 1e-4; one StepLR decays both rates by the same factor)
 uv run scripts/training/train_qiskit_qtl_multiseed.py --quantum_lr 1e-2
 
 # Classical control: the quantum head's classical layers without the circuit
-# (Linear 2304 -> 6, tanh x pi/2, Linear 6 -> 1, no dropout), on seeds 0 to 99;
+# (Linear 2304 -> 6, tanh x pi/2, Linear 6 -> 1, no dropout);
 # --hidden_features N sets the hidden width of either classical head
-uv run scripts/training/train_ctl_multiseed.py --head tanh_bottleneck --seeds 100
+uv run scripts/training/train_ctl_multiseed.py --head tanh_bottleneck
 ```
 
-Each training script writes a checkpoint and a per-epoch history (with the full run specification) per seed and skips runs that already finished. Checkpoints and histories are written to a temporary file first and then moved into place, so an interrupted process never leaves a partial checkpoint that would count as finished. Besides the losses, accuracies, learning rate, and duration, every epoch of a history records under `groups`, for each optimizer parameter group (`pre_net`, `circuit`, and `post_net` for the quantum head, `model` for the others), its learning rate, how far its weights have moved from their initial values (root mean square and maximum), and the mean gradient norm over the epoch's steps (`docs/architecture.md`, section 4.1).
+The baseline runs seeds 0 to 99 on every fold, because it only serves to select each fold's backbone (the run with the best validation AUC-ROC, then F1, then lowest log loss, among that fold's runs). The transfer heads run seeds 0 to 19 on every fold, each fold on its own backbone: 100 runs per configuration at five folds, as many as the earlier 100 seeds on one split, now averaged over five validation cohorts instead of one.
+
+Each training script writes a checkpoint and a per-epoch history (with the full run specification) per run and skips runs that already finished. Checkpoints and histories are written to a temporary file first and then moved into place, so an interrupted process never leaves a partial checkpoint that would count as finished. Besides the losses, accuracies, learning rate, and duration, every epoch of a history records under `groups`, for each optimizer parameter group (`pre_net`, `circuit`, and `post_net` for the quantum head, `model` for the others), its learning rate, how far its weights have moved from their initial values (root mean square and maximum), and the mean gradient norm over the epoch's steps (`docs/architecture.md`, section 4.1).
 
 Leaving `--quantum_lr` out trains every weight at the classical rate, exactly as before the option existed; an explicit value, even 1e-4, is a separate configuration with its own `config_id`.
 
-Runs are identified by hashes of their specification: `config_id` for a configuration (all its seeds), `run_id` for one seed, so changing any hyperparameter gives a new configuration that never overwrites an old one. Everything is written under `data/results/<kind>/<paradigm>/<config_id>/` (layout in `docs/architecture.md`, section 2.1.1). To look a hash up:
+Runs are identified by hashes of their specification: `config_id` for a configuration (all its folds and seeds, each fold with its own backbone), `run_id` for one run, so changing any hyperparameter gives a new configuration that never overwrites an old one. Checkpoints and histories are written under `data/results/<kind>/<paradigm>/<config_id>/fold_<i>/` (layout in `docs/architecture.md`, section 2.1.1). To look a hash up:
 
 ```bash
-uv run scripts/list_runs.py                    # one row per configuration
-uv run scripts/list_runs.py --runs             # one row per run
+uv run scripts/list_runs.py                    # one row per configuration, with its folds and seeds
+uv run scripts/list_runs.py --runs             # one row per run, with its fold and seed
 uv run scripts/list_runs.py --paradigm ctl     # one paradigm only
 uv run scripts/list_runs.py --find dc658242    # full spec and files of an ID prefix
 uv run scripts/list_runs.py --runs --csv runs.csv
@@ -196,27 +207,27 @@ uv run scripts/list_runs.py --runs --csv runs.csv
 
 ### 4. Parameter Studies
 
-A parameter study trains many configurations of the Qiskit head, for example a range of circuit learning rates, or every block with and without re-uploading at several qubit and layer counts. It is described by a TOML file under `configs/studies/` and run by `scripts/training/run_study.py`, which trains each run exactly as `train_qiskit_qtl_multiseed.py` does. Qubit and layer counts other than 6 and 4 are set only through study files.
+A parameter study trains many configurations of the Qiskit head, for example a range of circuit learning rates, or every Ansatz with and without re-uploading at several qubit and layer counts. It is described by a TOML file under `configs/studies/` and run by `scripts/training/run_study.py`, which trains each run exactly as `train_qiskit_qtl_multiseed.py` does. Qubit and layer counts other than 6 and 4 are set only through study files.
 
 **How to use it:**
 
-1. **Write the study file.** Keys are fields of the run specification (`docs/architecture.md`, section 2.1.1). `[fixed]` holds the values shared by every cell, each `[[grid]]` table is one factorial (several tables are combined as a union), and fields left out keep the values of the reference configuration (6 qubits, 4 layers, learning rate 1e-4, StepLR 0.75 every 10 epochs, 100 epochs, batch 64). `seeds = [0, 25]` runs seeds 0 to 24 in every cell.
+1. **Write the study file.** Keys of the tables are fields of the run specification (`docs/architecture.md`, section 2.1.1). `[fixed]` holds the values shared by every cell, each `[[grid]]` table is one factorial (several tables are combined as a union), and fields left out keep the values of the reference configuration (6 qubits, 4 layers, learning rate 1e-4, StepLR 0.75 every 10 epochs, 100 epochs, batch 64). `seeds = [0, 20]` runs seeds 0 to 19 in every cell, on every fold of the split, each fold on its own backbone; an optional `folds = [0, 1]` restricts the folds, for example for a pilot.
 
    ```toml
-   name = "blocks_6x4"
-   seeds = [0, 25]
+   name = "ansatze_6x4"
+   seeds = [0, 20]
 
    [fixed]
    quantum_lr = 1e-2
 
    [[grid]]
-   block = ["paper", "hardware_efficient_linear", "strongly_entangling"]
+   ansatz = ["paper", "hardware_efficient_linear", "strongly_entangling"]
    reupload = [false, true]
    ```
 
-   `configs/studies/lr_search.toml` is a complete example (seven circuit learning rates).
+   `configs/studies/lr_search.toml` is a complete example (seven circuit learning rates, 700 runs at five folds).
 
-2. **Check it with a dry run.** Nothing is trained or written; the file is validated (unknown fields, values a quantum head does not accept, unregistered embeddings or blocks, two cells with the same configuration), and the cells, the runs already done, the runs each shard still has to train with a time estimate from finished runs, and the configurations shared with other studies are printed:
+2. **Check it with a dry run.** Nothing is trained or written; the file is validated (unknown fields, folds the split does not have, values a quantum head does not accept, unregistered embeddings or Ansätze, two cells with the same configuration), and the cells, the runs already done, the runs each shard still has to train with a time estimate from finished runs, and the configurations shared with other studies are printed:
 
    ```bash
    uv run scripts/training/run_study.py configs/studies/lr_search.toml --dry-run --shard 0/8
@@ -235,26 +246,30 @@ A parameter study trains many configurations of the Qiskit head, for example a r
 
 4. **Restart after an interruption** with the same command and the same `i/k`: finished runs are skipped, and a run that was interrupted is trained again from the start. Shards running at the same time must all use the same k, and two studies that share configurations should not run at the same time (the dry run lists them).
 
-5. **Evaluate and compare** with the usual tools: `evaluate_qiskit_qtl.py` evaluates every configuration, `uv run scripts/list_runs.py --paradigm qiskit_qtl` shows them, and `compare_configurations.py` compares two of them. The configurations of a study, with the values each cell varies, are listed in `data/results/studies/<name>.json`, written when the study starts.
+5. **Evaluate and compare** with the usual tools: `evaluate_qiskit_qtl.py` evaluates every configuration, `uv run scripts/list_runs.py --paradigm qiskit_qtl` shows them, and `compare_configurations.py` compares two of them. The configurations of a study, with the values each cell varies, its folds, and each fold's backbone, are listed in `data/results/studies/<name>.json`, written when the study starts.
 
-A study file belongs to its results: changing a study file and running it under the same name is refused, so give a changed study a new name.
+A study file belongs to its results: changing a study file, or running it after the backbones were selected again, under the same name is refused, so give a changed study a new name.
 
 ### 5. Evaluation, Report, and Figures
 
 ```bash
-# val_results.json and test_results.json per configuration
+# val_results.json and test_results.json per configuration, holding the runs of
+# every fold (each run on its fold's validation cohort and on the test cohort)
 uv run scripts/metrics/evaluate_ctl.py
 uv run scripts/metrics/evaluate_qiskit_qtl.py
 uv run scripts/metrics/evaluate_qiskit_qtl.py --config <config_id>   # one configuration only
 
-# Comparative report: mean and std across seeds on test, then validation, and the
-# run selected on validation. A paradigm with several configurations needs --config.
+# Comparative report: mean and std over every fold and seed on test, then
+# validation, with the spread across seeds and across folds, the run selected on
+# validation, and on test the per-seed ensemble of the fold models. A paradigm
+# with several configurations needs --config.
 uv run scripts/metrics/generate_improvement_report.py
 uv run scripts/metrics/generate_improvement_report.py --config qiskit_qtl=<config_id> --output <file>
 
-# Two configurations seed by seed: wins, Hodges-Lehmann estimate with interval,
-# Wilcoxon p-values (raw and Holm-adjusted), on test and validation;
-# --patients adds per-patient metrics with a bootstrap interval over the patients
+# Two configurations seed by seed, each seed averaged over its folds: wins,
+# Hodges-Lehmann estimate with interval, Wilcoxon p-values (raw and
+# Holm-adjusted), on test and validation; --patients adds per-patient metrics
+# with a bootstrap interval over the patients
 uv run scripts/metrics/compare_configurations.py <config_id> <other_config_id>
 uv run scripts/metrics/compare_configurations.py <config_id> <other_config_id> --patients
 
@@ -267,6 +282,8 @@ uv run scripts/viz/visualize_qiskit_qtl.py
 uv run scripts/viz/visualize_loss.py
 uv run scripts/viz/visualize_comparison.py
 ```
+
+A configuration's results are over every fold and seed. The test numbers come in two forms: the mean over the fold models (each fold's model scored on the test cohort), and the ensemble, where each seed's fold models average their test probabilities and the metric is computed per seed. On validation, each fold's runs are scored on that fold's patients, so the patient-level comparison pools the folds: every dev patient counts once, from the fold that validated it.
 
 Options of the figure scripts:
 

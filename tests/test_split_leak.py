@@ -1,8 +1,9 @@
 """Tests for the ETL outputs: patient-level leakage, the split manifest, and the
 saved slices.
 
-Each test drives the public `OasisDataProcessor.process_and_save` on a tiny
-synthetic raw folder and inspects the cohort directories and manifest it writes.
+Each ETL test drives the public `OasisDataProcessor.process_and_save` on a tiny
+synthetic raw folder and inspects the `dev/` and `test/` directories and the
+manifest it writes. Twelve subjects allow two folds.
 
 Regression coverage
 -------------------
@@ -24,13 +25,14 @@ import numpy as np
 import pytest
 import torch
 
-from dementia_boost.data import data_processor
+from dementia_boost.data import data_processor, split
 from dementia_boost.data.cohort_audit import find_shared_subjects, list_cohort_subjects
 from dementia_boost.data.data_processor import OasisDataProcessor
-from dementia_boost.data.split import SubjectSplit
+from dementia_boost.data.split import FoldSplit
 from dementia_boost.data.split_manifest import compute_split_id
 
 _N_SUBJECTS = 12
+_N_FOLDS = 2
 _CSV_HEADER = "Subject ID,MRI ID,Group,Visit\n"
 
 
@@ -105,63 +107,76 @@ def _processor(
 
 
 def _assignment(results_dir: Path) -> dict[str, set[str]]:
-    """Reads which subjects sit in each cohort directory.
+    """Reads which subjects sit in each directory.
 
     Args:
-        results_dir: Directory holding the `train/` and `test/` folders.
+        results_dir: Directory holding the `dev/` and `test/` folders.
 
     Returns:
-        Mapping of cohort name to its subjects.
+        Mapping of directory name to its subjects.
     """
     return {
-        name: list_cohort_subjects(str(results_dir / name))
-        for name in ("train", "val", "test")
+        name: list_cohort_subjects(str(results_dir / name)) for name in ("dev", "test")
     }
 
 
-def test_second_run_with_other_seed_leaves_cohorts_disjoint(
+def _run(processor: OasisDataProcessor, seed: int, **options) -> None:
+    """Runs the ETL with two folds, the most twelve subjects allow."""
+    processor.process_and_save(seed=seed, n_folds=_N_FOLDS, **options)
+
+
+def test_second_run_with_other_seed_leaves_directories_disjoint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Two ETL runs with different seeds must not leave a subject in both cohorts."""
+    """Two ETL runs with different seeds must not leave a subject in both
+    `dev/` and `test/`."""
     processor = _processor(tmp_path, monkeypatch)
-    processor.process_and_save(seed=0)
+    _run(processor, seed=0)
     first = _assignment(tmp_path / "results")
-    processor.process_and_save(seed=4)
-    cohorts = _assignment(tmp_path / "results")
+    _run(processor, seed=4)
+    directories = _assignment(tmp_path / "results")
 
-    assert first["test"] != cohorts["test"] or first["train"] != cohorts["train"], (
+    assert first["test"] != directories["test"], (
         "the two seeds must assign differently, or this test proves nothing"
     )
-    assert find_shared_subjects(cohorts) == {}
+    assert find_shared_subjects(directories) == {}
 
 
-def test_split_is_identical_across_hash_seeds(tmp_path: Path) -> None:
-    """The same seed must give the same split in processes with different hashes."""
-    _build_raw(tmp_path / "raw")
+def test_split_is_identical_across_hash_seeds() -> None:
+    """The same seed must give the same test cohort and folds in processes
+    with different string hashes. Each process loads only `split.py`, whose
+    imports are standard library, so the check takes a fraction of a second."""
     script = textwrap.dedent(
         """
+        import importlib.util
+        import json
         import sys
-        from dementia_boost.data.data_processor import OasisDataProcessor
 
-        root = sys.argv[1]
-        OasisDataProcessor.RAW_PATH = root + "/raw"
-        OasisDataProcessor.PROCESSED_PATH = root + "/results_" + sys.argv[2]
-        OasisDataProcessor(csv_path=root + "/raw/demographics.csv").process_and_save(
-            seed=42
+        spec = importlib.util.spec_from_file_location("split", sys.argv[1])
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["split"] = module
+        spec.loader.exec_module(module)
+
+        labels = {f"OAS2_{i:04d}": i % 2 for i in range(1, 41)}
+        scheme = module.split_folds(
+            labels, 5, 0.3, 42, manual_train=["OAS2_0001", "OAS2_0002"]
         )
+        print(json.dumps([scheme.test, scheme.folds, scheme.train_only]))
         """
     )
-    assignments = []
-    for hash_seed in ("1", "2"):
+    outputs = [
         subprocess.run(
-            [sys.executable, "-c", script, str(tmp_path), hash_seed],
+            [sys.executable, "-c", script, str(split.__file__)],
             check=True,
             env={"PYTHONHASHSEED": hash_seed, "PATH": ""},
             capture_output=True,
-        )
-        assignments.append(_assignment(tmp_path / f"results_{hash_seed}"))
+            text=True,
+        ).stdout
+        for hash_seed in ("1", "2")
+    ]
 
-    assert assignments[0] == assignments[1]
+    assert outputs[0] == outputs[1]
+    assert json.loads(outputs[0])[0]
 
 
 def test_etl_leaves_global_rng_untouched(
@@ -173,17 +188,17 @@ def test_etl_leaves_global_rng_untouched(
     expected_next = np.random.rand()
     np.random.seed(12345)
 
-    processor.process_and_save(seed=42)
+    _run(processor, seed=42)
 
     assert np.random.rand() == expected_next
 
 
 def _file_set(results_dir: Path) -> set[str]:
-    """Lists every cohort file as `<cohort>/<name>`."""
+    """Lists every slice file as `<directory>/<name>`."""
     return {
         f"{path.parent.name}/{path.name}"
         for path in results_dir.glob("*/*")
-        if path.parent.name in ("train", "val", "test")
+        if path.parent.name in ("dev", "test")
     }
 
 
@@ -192,18 +207,18 @@ def _manifest(results_dir: Path) -> dict:
     return json.loads((results_dir / "split_manifest.json").read_text())
 
 
-def test_stale_file_in_other_cohort_is_removed(
+def test_stale_file_in_the_other_directory_is_removed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A train subject's file planted in `test/` must be gone after the ETL."""
+    """A dev subject's file planted in `test/` must be gone after the ETL."""
     processor = _processor(tmp_path, monkeypatch)
     results = tmp_path / "results"
-    processor.process_and_save(seed=0)
-    train_file = next((results / "train").glob("*.pt"))
-    planted = results / "test" / train_file.name
-    planted.write_bytes(train_file.read_bytes())
+    _run(processor, seed=0)
+    dev_file = next((results / "dev").glob("*.pt"))
+    planted = results / "test" / dev_file.name
+    planted.write_bytes(dev_file.read_bytes())
 
-    processor.process_and_save(seed=0)
+    _run(processor, seed=0)
 
     assert not planted.exists()
     assert find_shared_subjects(_assignment(results)) == {}
@@ -215,11 +230,11 @@ def test_foreign_files_and_directories_survive(
     """Only `.pt` files are owned by the ETL; other files stay untouched."""
     processor = _processor(tmp_path, monkeypatch)
     results = tmp_path / "results"
-    processor.process_and_save(seed=0)
-    note = results / "train" / "notes.txt"
+    _run(processor, seed=0)
+    note = results / "dev" / "notes.txt"
     note.write_text("keep me")
 
-    processor.process_and_save(seed=4)
+    _run(processor, seed=4)
 
     assert note.read_text() == "keep me"
 
@@ -230,11 +245,11 @@ def test_rerun_gives_identical_files_and_manifest(
     """Running the ETL twice with the same arguments changes nothing."""
     processor = _processor(tmp_path, monkeypatch)
     results = tmp_path / "results"
-    processor.process_and_save(seed=3)
+    _run(processor, seed=3)
     files = _file_set(results)
     manifest_bytes = (results / "split_manifest.json").read_bytes()
 
-    processor.process_and_save(seed=3)
+    _run(processor, seed=3)
 
     assert _file_set(results) == files
     assert (results / "split_manifest.json").read_bytes() == manifest_bytes
@@ -246,7 +261,7 @@ def test_interrupted_etl_keeps_previous_split(
     """A failure while writing must leave the previous files and manifest intact."""
     processor = _processor(tmp_path, monkeypatch)
     results = tmp_path / "results"
-    processor.process_and_save(seed=0)
+    _run(processor, seed=0)
     files = _file_set(results)
     manifest_bytes = (results / "split_manifest.json").read_bytes()
 
@@ -262,7 +277,7 @@ def test_interrupted_etl_keeps_previous_split(
     with monkeypatch.context() as patch:
         patch.setattr(data_processor.torch, "save", failing_save)
         with pytest.raises(OSError, match="disk full"):
-            processor.process_and_save(seed=4)
+            _run(processor, seed=4)
 
     assert _file_set(results) == files
     assert (results / "split_manifest.json").read_bytes() == manifest_bytes
@@ -275,7 +290,7 @@ def test_saved_tensor_is_the_central_axial_slice(
     """Each visit is saved as its middle slice along the first axis, shape
     `(1, H, W)`, with the subject's label."""
     processor = _processor(tmp_path, monkeypatch)
-    processor.process_and_save(seed=0)
+    _run(processor, seed=0)
 
     (saved,) = (tmp_path / "results").glob("*/OAS2_0001_MR1_mpr-1.pt")
     tensor, label = torch.load(saved, weights_only=True)
@@ -287,19 +302,23 @@ def test_saved_tensor_is_the_central_axial_slice(
 
 
 def test_split_id_depends_only_on_the_assignment() -> None:
-    """The ID is stable for one assignment and changes when a subject moves."""
-    base = SubjectSplit(train=["a", "b"], val=["c"], test=["d"])
-    same = SubjectSplit(train=["a", "b"], val=["c"], test=["d"])
-    moved = SubjectSplit(train=["a"], val=["c"], test=["b", "d"])
+    """The ID is stable for one assignment and changes when a subject moves
+    to another fold or to test."""
+    base = FoldSplit(test=["d"], folds=[["a"], ["b"]], train_only=["c"])
+    same = FoldSplit(test=["d"], folds=[["a"], ["b"]], train_only=["c"])
+    other_fold = FoldSplit(test=["d"], folds=[["b"], ["a"]], train_only=["c"])
+    to_test = FoldSplit(test=["a", "d"], folds=[[], ["b"]], train_only=["c"])
 
     assert compute_split_id(base) == compute_split_id(same)
-    assert compute_split_id(base) != compute_split_id(moved)
+    assert compute_split_id(base) != compute_split_id(other_fold)
+    assert compute_split_id(base) != compute_split_id(to_test)
 
 
 def test_manifest_records_assignment_exclusions_and_settings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The manifest lists every subject, every exclusion with a reason, and settings."""
+    """The manifest lists every subject with its directory and fold, every
+    exclusion with a reason, and the settings."""
     processor = _processor(
         tmp_path,
         monkeypatch,
@@ -308,18 +327,23 @@ def test_manifest_records_assignment_exclusions_and_settings(
         bad_volume=("OAS2_0070",),
     )
     results = tmp_path / "results"
-    processor.process_and_save(seed=0, manual_train_ids=["OAS2_0001"])
+    _run(processor, seed=0, manual_train_ids=["OAS2_0001"])
 
     manifest = _manifest(results)
-    cohorts = _assignment(results)
+    directories = _assignment(results)
+    subjects = manifest["subjects"]
 
     assert manifest["seed"] == 0
+    assert manifest["n_folds"] == _N_FOLDS
     assert manifest["manual_train_ids"] == ["OAS2_0001"]
     assert manifest["manual_test_ids"] == []
-    assert {s: info["cohort"] for s, info in manifest["subjects"].items()} == {
-        s: name for name, subjects in cohorts.items() for s in subjects
+    assert {s: info["directory"] for s, info in subjects.items()} == {
+        s: name for name, members in directories.items() for s in members
     }
-    assert all(info["n_files"] == 1 for info in manifest["subjects"].values())
+    assert subjects["OAS2_0001"]["fold"] is None
+    for index, fold in enumerate(manifest["folds"]):
+        assert all(subjects[s]["fold"] == index for s in fold)
+    assert all(info["n_files"] == 1 for info in subjects.values())
     assert set(manifest["excluded"]) == {"OAS2_0050", "OAS2_0060", "OAS2_0070"}
     assert "raw" in manifest["excluded"]["OAS2_0050"].lower()
     assert "csv" in manifest["excluded"]["OAS2_0060"].lower()
@@ -327,7 +351,11 @@ def test_manifest_records_assignment_exclusions_and_settings(
     assert [item["file"] for item in manifest["skipped_files"]] == [
         "OAS2_0070_MR1/RAW/mpr-1.nifti.hdr"
     ]
-    for name, info in manifest["cohorts"].items():
-        assert info["n_subjects"] == len(cohorts[name])
-        assert sum(info["class_balance"].values()) == len(cohorts[name])
+    for name in ("dev", "test"):
+        info = manifest["cohorts"][name]
+        assert info["n_subjects"] == len(directories[name])
+        assert sum(info["class_balance"].values()) == len(directories[name])
+    assert [info["n_subjects"] for info in manifest["cohorts"]["val_folds"]] == [
+        len(fold) for fold in manifest["folds"]
+    ]
     assert len(manifest["split_id"]) == 12

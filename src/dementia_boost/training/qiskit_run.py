@@ -2,8 +2,8 @@
 
 The Qiskit training script and the study runner both train through
 `train_qiskit_qtl_run`, so a run trains the same way whichever entry point
-started it. The head is built from the spec (qubits, layers, embedding, block,
-re-uploading, SPSA step, seed), and `build_qiskit_qtl_spec` gives the
+started it. The head is built from the spec (qubits, layers, embedding,
+Ansatz, re-uploading, SPSA step, seed), and `build_qiskit_qtl_spec` gives the
 reference configuration of the base paper (6 qubits, 4 layers, Adam 1e-4,
 StepLR 0.75 every 10 epochs, batch 64, 100 epochs, loss-level SPSA) with any
 field replaced by name.
@@ -55,7 +55,8 @@ def build_qiskit_qtl_spec(seed: int, backbone: RunSpec, **fields: Any) -> RunSpe
     Args:
         seed: Random seed of the run.
         backbone: Spec of the baseline run the head is built on; the head
-            inherits its split and takes its `run_id` as `backbone_id`.
+            inherits its split and fold and takes its `run_id` as
+            `backbone_id`.
         **fields: `RunSpec` fields to replace, for example `n_qubits=8` or
             `quantum_lr=1e-2`.
 
@@ -68,8 +69,8 @@ def build_qiskit_qtl_spec(seed: int, backbone: RunSpec, **fields: Any) -> RunSpe
     """
     reference = RunSpec(
         paradigm=Paradigm.QISKIT_QTL,
-        ansatz=DEFAULT_EMBEDDING,
-        block=DEFAULT_BLOCK,
+        embedding=DEFAULT_EMBEDDING,
+        ansatz=DEFAULT_BLOCK,
         reupload=False,
         n_qubits=DEFAULT_N_QUBITS,
         n_layers=DEFAULT_N_LAYERS,
@@ -82,6 +83,7 @@ def build_qiskit_qtl_spec(seed: int, backbone: RunSpec, **fields: Any) -> RunSpe
         spsa_epsilon=DEFAULT_SPSA_EPSILON,
         split_id=backbone.split_id,
         seed=seed,
+        fold=backbone.fold,
         backbone_id=run_id(backbone),
     )
     return dataclasses.replace(reference, **fields)
@@ -143,8 +145,8 @@ def train_qiskit_qtl_run(
         spsa_epsilon=spec.spsa_epsilon,
         seed=spec.seed,
         estimator=estimator,
-        embedding=spec.ansatz or DEFAULT_EMBEDDING,
-        block=spec.block or DEFAULT_BLOCK,
+        embedding=spec.embedding or DEFAULT_EMBEDDING,
+        block=spec.ansatz or DEFAULT_BLOCK,
         reupload=bool(spec.reupload),
     ).to(device)
     head.apply(QiskitQuantumClassifierHead.apply_glorot_init)

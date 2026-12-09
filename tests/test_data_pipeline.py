@@ -140,7 +140,7 @@ class TestOasisDataLoaderBatching:
         """DataLoader must yield batches of exactly the configured batch size."""
         make_layout(tmp_path)
         monkeypatch.setattr(OasisDataLoader, "RESULTS_PATH", str(tmp_path))
-        loader = OasisDataLoader(batch_size=4).get_data_loader("train")
+        loader = OasisDataLoader(batch_size=4).get_data_loader("train", 0)
         imgs, _ = next(iter(loader))
         assert imgs.shape[0] == 4
 
@@ -164,19 +164,19 @@ class TestOasisDataLoaderBatching:
         assert len(subjects) == len(labels)
         assert [int(subject[-4:]) % 2 for subject in subjects] == labels
 
-    def test_missing_train_directory_raises_file_not_found(
+    def test_missing_dev_directory_raises_file_not_found(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """FileNotFoundError must be raised when the train directory is absent."""
+        """FileNotFoundError must be raised when the dev directory is absent."""
         monkeypatch.setattr(OasisDataLoader, "RESULTS_PATH", str(tmp_path))
         with pytest.raises(FileNotFoundError):
-            OasisDataLoader(batch_size=4).get_data_loader("train")
+            OasisDataLoader(batch_size=4).get_data_loader("train", 0)
 
-    def test_empty_train_directory_raises_file_not_found(
+    def test_empty_dev_directory_raises_file_not_found(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """FileNotFoundError must be raised when the train directory is empty."""
-        (tmp_path / "train").mkdir()
+        """FileNotFoundError must be raised when the dev directory is empty."""
+        (tmp_path / "dev").mkdir()
         monkeypatch.setattr(OasisDataLoader, "RESULTS_PATH", str(tmp_path))
         with pytest.raises(FileNotFoundError):
-            OasisDataLoader(batch_size=4).get_data_loader("train")
+            OasisDataLoader(batch_size=4).get_data_loader("train", 0)

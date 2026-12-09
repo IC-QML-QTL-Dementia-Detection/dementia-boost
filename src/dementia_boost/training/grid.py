@@ -4,7 +4,8 @@ A study is a TOML file, committed under `configs/studies/`, that names the
 runs of one stage of the parameter search:
 
     name = "lr_search"
-    seeds = [0, 25]                  # half-open range, seeds 0 to 24
+    seeds = [0, 20]                  # half-open range, seeds 0 to 19 per fold
+    folds = [0, 1, 2, 3, 4]          # optional; every fold of the split if left out
 
     [fixed]                          # fields shared by every cell
     n_qubits = 6
@@ -12,23 +13,27 @@ runs of one stage of the parameter search:
     [[grid]]                         # one factorial; several tables are a union
     quantum_lr = [1e-4, 1e-3, 1e-2]
 
-Keys are `RunSpec` field names. Fields the file does not set keep the values
-of the reference configuration (`build_qiskit_qtl_spec`). A cell is one
-combination of the values of a `[[grid]]` table; a study without `[[grid]]`
-tables is one cell.
+Keys of the tables are `RunSpec` field names. Fields the file does not set keep
+the values of the reference configuration (`build_qiskit_qtl_spec`). A cell is
+one combination of the values of a `[[grid]]` table; a study without `[[grid]]`
+tables is one cell. Every cell runs every seed on every fold, each fold on its
+own backbone.
 
 `expand` turns a study into its runs in a fixed order (tables in file order,
-cells in factorial order, seeds ascending), so every process computes the same
-list, and `shard` gives process i of k every k-th run of it (round-robin), so
-the shards are disjoint and each holds a share of every cell. A killed shard is
-restarted with the same `i/k`; finished runs are skipped because their
-checkpoints exist. Every shard running at the same time must use the same k.
+cells in factorial order, then folds and seeds ascending), so every process
+computes the same list, and `shard` gives process i of k every k-th run of it
+(round-robin), so the shards are disjoint and each holds a share of every cell.
+A killed shard is restarted with the same `i/k`; finished runs are skipped
+because their checkpoints exist. Every shard running at the same time must use
+the same k.
 
 The study manifest (`<results>/studies/<name>.json`) records the study file,
-the backbone, the split, the seeds, and per cell its `config_id` and the values
-its table varies, so analysis can select the configurations of a study.
+the split, the folds and each fold's backbone, the seeds, and per cell its
+`config_id` and the values its table varies, so analysis can select the
+configurations of a study.
 """
 
+import argparse
 import dataclasses
 import glob
 import itertools
@@ -37,7 +42,7 @@ import os
 import re
 import statistics
 import tomllib
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from logging import Logger
 from typing import Any
 
@@ -54,9 +59,9 @@ from dementia_boost.models.quantum_cnn import BLOCKS, EMBEDDINGS
 from dementia_boost.telemetry.metrics import MetricsAnalyzer
 from dementia_boost.training.qiskit_run import build_qiskit_qtl_spec
 
-TOP_LEVEL_KEYS: frozenset[str] = frozenset({"name", "seeds", "fixed", "grid"})
+TOP_LEVEL_KEYS: frozenset[str] = frozenset({"name", "seeds", "folds", "fixed", "grid"})
 IDENTITY_FIELDS: frozenset[str] = frozenset(
-    {"paradigm", "seed", "split_id", "backbone_id"}
+    {"paradigm", "seed", "fold", "split_id", "backbone_id"}
 )
 STUDY_FIELDS: frozenset[str] = (
     frozenset(field.name for field in dataclasses.fields(RunSpec)) - IDENTITY_FIELDS
@@ -79,11 +84,13 @@ class Study:
 
     Attributes:
         name: The study name, also the file name of its manifest.
-        seeds: The seeds every cell runs, in ascending order.
+        seeds: The seeds every cell runs on every fold, in ascending order.
         fixed: Fields shared by every cell.
         grids: One mapping per `[[grid]]` table, from field name to its
             values, in file order.
         text: The study file as read, kept in the manifest.
+        folds: The folds every cell runs on, ascending, or None for every fold
+            of the split.
     """
 
     name: str
@@ -91,6 +98,7 @@ class Study:
     fixed: Mapping[str, Any]
     grids: tuple[Mapping[str, tuple[Any, ...]], ...]
     text: str
+    folds: tuple[int, ...] | None = None
 
     def cells(self) -> list[dict[str, Any]]:
         """Lists the cells: per cell, the values its `[[grid]]` table varies.
@@ -123,9 +131,10 @@ def load_study(path: str) -> Study:
 
     Raises:
         StudyError: If the file is not valid TOML, has an unknown key, sets an
-            identity field (`paradigm`, `seed`, `split_id`, `backbone_id`),
-            has a bad name or seed range, has an empty axis, or sets a field
-            both in `[fixed]` and in a `[[grid]]` table.
+            identity field (`paradigm`, `seed`, `fold`, `split_id`,
+            `backbone_id`) in a table, has a bad name, seed range, or fold
+            list, has an empty axis, or sets a field both in `[fixed]` and in
+            a `[[grid]]` table.
     """
     with open(path, "rb") as handle:
         raw = handle.read()
@@ -160,25 +169,61 @@ def load_study(path: str) -> Study:
                 raise StudyError(f"{field} is set in [fixed] and varied in {where}.")
         grids.append({field: tuple(values) for field, values in table.items()})
 
-    return Study(name=name, seeds=seeds, fixed=fixed, grids=tuple(grids), text=text)
+    return Study(
+        name=name,
+        seeds=seeds,
+        fixed=fixed,
+        grids=tuple(grids),
+        text=text,
+        folds=_fold_list(data.get("folds")),
+    )
 
 
-def expand(study: Study, backbone: RunSpec) -> list[RunSpec]:
+def study_folds(study: Study, available: Collection[int]) -> list[int]:
+    """Lists the folds a study runs on.
+
+    Args:
+        study: The study.
+        available: The folds that can be run: the folds of the split, or the
+            folds with a selected backbone (a mapping of backbones by fold
+            gives its keys).
+
+    Returns:
+        The study's folds, or every available fold if it names none, ascending.
+
+    Raises:
+        StudyError: If the study names a fold that is not available.
+    """
+    if study.folds is None:
+        return sorted(available)
+    missing = [fold for fold in study.folds if fold not in available]
+    if missing:
+        raise StudyError(
+            f"Study {study.name!r} names folds {missing} that are not available; "
+            f"the folds are {sorted(available)}."
+        )
+    return list(study.folds)
+
+
+def expand(study: Study, backbones: Mapping[int, RunSpec]) -> list[RunSpec]:
     """Expands a study into the specifications of its runs.
 
     Args:
         study: The study.
-        backbone: Spec of the selected baseline the heads are built on.
+        backbones: The selected backbone of each fold; the heads of a fold are
+            built on its backbone.
 
     Returns:
-        One spec per cell and seed: cells in `Study.cells` order, seeds
-        ascending within each cell.
+        One spec per cell, fold, and seed: cells in `Study.cells` order, then
+        folds ascending, then seeds ascending.
 
     Raises:
-        StudyError: If a cell is not a valid Qiskit QTL spec (for example a
-            field the paradigm forbids), names an unregistered embedding or
-            block, or has the same configuration as an earlier cell.
+        StudyError: If the study names a fold without a backbone, or a cell is
+            not a valid Qiskit QTL spec (for example a field the paradigm
+            forbids), names an unregistered embedding or Ansatz, or has the
+            same configuration as an earlier cell.
     """
+    folds = study_folds(study, backbones)
     specs = []
     seen: dict[str, dict[str, Any]] = {}
     for varied in study.cells():
@@ -186,7 +231,9 @@ def expand(study: Study, backbone: RunSpec) -> list[RunSpec]:
         _check_registries(fields, varied)
         try:
             cell = [
-                build_qiskit_qtl_spec(seed, backbone, **fields) for seed in study.seeds
+                build_qiskit_qtl_spec(seed, backbones[fold], **fields)
+                for fold in folds
+                for seed in study.seeds
             ]
         except (TypeError, ValueError) as error:
             raise StudyError(
@@ -225,6 +272,24 @@ def parse_shard(text: str) -> tuple[int, int]:
     return index, count
 
 
+def shard_argument(text: str) -> tuple[int, int]:
+    """Parses a `--shard i/k` command-line value, for argparse's `type`.
+
+    Args:
+        text: The argument as typed, `i/k`.
+
+    Returns:
+        The pair `(index, count)`.
+
+    Raises:
+        argparse.ArgumentTypeError: If the text is not a valid shard.
+    """
+    try:
+        return parse_shard(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+
+
 def shard(specs: Sequence[RunSpec], index: int, count: int) -> list[RunSpec]:
     """Selects the runs of one shard, round-robin.
 
@@ -248,27 +313,30 @@ def shard(specs: Sequence[RunSpec], index: int, count: int) -> list[RunSpec]:
 
 
 def study_manifest(
-    study: Study, backbone: RunSpec, specs: Sequence[RunSpec]
+    study: Study, backbones: Mapping[int, RunSpec], specs: Sequence[RunSpec]
 ) -> dict[str, Any]:
     """Builds the manifest of a study.
 
     Args:
         study: The study.
-        backbone: Spec of the selected baseline.
-        specs: The runs, as `expand` returns them for this study and backbone.
+        backbones: The selected backbone of each fold.
+        specs: The runs, as `expand` returns them for this study and backbones.
 
     Returns:
-        The study name, a hash and the text of its file, the backbone
-        `run_id`, the `split_id`, the seed range `[start, stop)`, and per cell
-        its `config_id` and the values its table varies.
+        The study name, a hash and the text of its file, the `split_id`, the
+        folds, each fold's backbone `run_id` (keys are the fold numbers as
+        strings), the seed range `[start, stop)`, and per cell its `config_id`
+        and the values its table varies.
     """
-    per_cell = len(study.seeds)
+    folds = study_folds(study, backbones)
+    per_cell = len(folds) * len(study.seeds)
     return {
         "name": study.name,
         "study_hash": short_hash({"text": study.text}),
         "text": study.text,
-        "backbone_id": run_id(backbone),
-        "split_id": backbone.split_id,
+        "split_id": backbones[folds[0]].split_id,
+        "folds": folds,
+        "backbones": {str(fold): run_id(backbones[fold]) for fold in folds},
         "seeds": [study.seeds.start, study.seeds.stop],
         "cells": [
             {"config_id": config_id(specs[position * per_cell]), "varied": varied}
@@ -279,7 +347,7 @@ def study_manifest(
 
 def write_study_manifest(
     study: Study,
-    backbone: RunSpec,
+    backbones: Mapping[int, RunSpec],
     specs: Sequence[RunSpec],
     layout: ResultsLayout,
 ) -> None:
@@ -290,15 +358,15 @@ def write_study_manifest(
 
     Args:
         study: The study.
-        backbone: Spec of the selected baseline.
+        backbones: The selected backbone of each fold.
         specs: The runs, as `expand` returns them.
         layout: Where the manifest is written.
 
     Raises:
         StudyCollisionError: If a manifest with this name exists for a
-            different study file or backbone.
+            different study file or other backbones.
     """
-    payload = study_manifest(study, backbone, specs)
+    payload = study_manifest(study, backbones, specs)
     path = layout.study_manifest_path(study.name)
 
     if os.path.exists(path):
@@ -306,7 +374,7 @@ def write_study_manifest(
         if existing != payload:
             raise StudyCollisionError(
                 f"Study {study.name!r} already exists at {path} for a different "
-                "study file or backbone. Give the changed study a new name."
+                "study file or other backbones. Give the changed study a new name."
             )
         return
 
@@ -446,6 +514,33 @@ def _seed_range(value: Any) -> range:
     return range(value[0], value[1])
 
 
+def _fold_list(value: Any) -> tuple[int, ...] | None:
+    """Checks the optional `folds` list and returns it sorted.
+
+    Args:
+        value: The `folds` value of the file, or None when it is left out.
+
+    Returns:
+        The folds in ascending order, or None for every fold of the split.
+
+    Raises:
+        StudyError: If the value is not a non-empty list of distinct
+            non-negative integers.
+    """
+    if value is None:
+        return None
+    if (
+        not isinstance(value, list)
+        or not value
+        or not all(type(fold) is int and fold >= 0 for fold in value)
+        or len(set(value)) != len(value)
+    ):
+        raise StudyError(
+            f"folds must be a non-empty list of distinct fold numbers, got {value!r}."
+        )
+    return tuple(sorted(value))
+
+
 def _check_fields(table: Any, where: str) -> None:
     """Checks that a table only sets fields a study may set.
 
@@ -468,16 +563,16 @@ def _check_fields(table: Any, where: str) -> None:
 
 
 def _check_registries(fields: Mapping[str, Any], varied: Mapping[str, Any]) -> None:
-    """Checks that a cell names a registered embedding and block.
+    """Checks that a cell names a registered embedding and Ansatz.
 
     Args:
         fields: All fields of the cell.
         varied: The cell's varied values, for the error message.
 
     Raises:
-        StudyError: If the embedding or the block is not registered.
+        StudyError: If the embedding or the Ansatz is not registered.
     """
-    for field, registry in (("ansatz", EMBEDDINGS), ("block", BLOCKS)):
+    for field, registry in (("embedding", EMBEDDINGS), ("ansatz", BLOCKS)):
         if field in fields and fields[field] not in registry:
             raise StudyError(
                 f"Cell {varied or fields}: {field} {fields[field]!r} is not one "

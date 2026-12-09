@@ -6,7 +6,7 @@ tensors (`.pt`).
 
 import glob
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 from torch import Tensor, load
 from torch.utils.data import Dataset
@@ -23,7 +23,8 @@ class OasisDataset(Dataset):
     Attributes:
         directory_path: Path to the directory containing `.pt` files.
         file_list: Sorted list of matching `.pt` filepaths in `directory_path`,
-            so sample order does not depend on the filesystem.
+            so sample order does not depend on the filesystem; only the files
+            of `subjects` when a subject filter is given.
         transform: Optional callable transform applied to the loaded tensor.
     """
 
@@ -31,15 +32,22 @@ class OasisDataset(Dataset):
         self,
         directory_path: str,
         transform: Callable | None = None,
+        subjects: Iterable[str] | None = None,
     ) -> None:
         """Initializes the dataset from a directory of tensor files.
 
         Args:
             directory_path: Path to the directory containing `.pt` files.
             transform: Optional callable transform to apply to the data.
+            subjects: If given, only the files of these subjects are used, for
+                example one fold's validation subjects out of `dev/`.
         """
         self.directory_path = directory_path
-        self.file_list = sorted(glob.glob(os.path.join(directory_path, "*.pt")))
+        files = sorted(glob.glob(os.path.join(directory_path, "*.pt")))
+        if subjects is not None:
+            wanted = set(subjects)
+            files = [f for f in files if subject_of(os.path.basename(f)) in wanted]
+        self.file_list = files
         self.transform = transform
 
     def subject_ids(self) -> list[str]:

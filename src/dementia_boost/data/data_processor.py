@@ -15,7 +15,13 @@ import pandas as pd
 import torch
 from nibabel.spatialimages import SpatialImage
 
-from dementia_boost.data.split import COHORT_NAMES, SubjectSplit, split_subjects
+from dementia_boost.data.split import (
+    DEV_DIRECTORY,
+    DIRECTORY_NAMES,
+    TEST_DIRECTORY,
+    FoldSplit,
+    split_folds,
+)
 from dementia_boost.data.split_guards import verify_split_layout
 from dementia_boost.data.split_manifest import (
     MANIFEST_NAME,
@@ -39,11 +45,17 @@ class OasisDataProcessor:
     patient-level isolation so that multiple longitudinal visits for the same
     subject never cross between cohorts.
 
-    Each run builds the whole split in a staging directory and publishes it
+    The subjects are split into a fixed test cohort and k cross-validation
+    folds (`split_folds`). The test subjects' slices go to `test/`; every other
+    subject's slices go to `dev/`, and the manifest records each subject's
+    validation fold, so a fold's training and validation cohorts are selected
+    from `dev/` when the data is loaded.
+
+    Each run builds the whole layout in a staging directory and publishes it
     only when every file was written, so an interrupted run leaves the previous
-    split untouched. Publishing replaces the `.pt` files of `train/`, `val/`,
-    and `test/` and then writes `split_manifest.json`; other files in those
-    directories are never touched.
+    layout untouched. Publishing replaces the `.pt` files of `dev/` and `test/`
+    and then writes `split_manifest.json`; other files in those directories are
+    never touched.
 
     Attributes:
         RAW_PATH: Base directory where raw NIfTI/HDR scans reside. Defaults
@@ -51,9 +63,10 @@ class OasisDataProcessor:
         PROCESSED_PATH: Base directory where processed `.pt` tensor files are
             saved. Defaults to "./data/results".
         csv_path: Path to the metadata CSV file containing OASIS clinical data.
-        train_dir: Destination directory for training set `.pt` files.
-        val_dir: Destination directory for validation set `.pt` files.
-        test_dir: Destination directory for test set `.pt` files.
+        dev_dir: Destination directory for the `.pt` files of the non-test
+            subjects.
+        test_dir: Destination directory for the `.pt` files of the test
+            subjects.
         manifest_path: Destination of `split_manifest.json`.
         excluded: Subjects left out of the last run, with the reason.
     """
@@ -71,19 +84,18 @@ class OasisDataProcessor:
         self.csv_path = csv_path
         self.excluded: dict[str, str] = {}
 
-        self.train_dir = os.path.join(self.PROCESSED_PATH, "train")
-        self.val_dir = os.path.join(self.PROCESSED_PATH, "val")
-        self.test_dir = os.path.join(self.PROCESSED_PATH, "test")
+        self.dev_dir = os.path.join(self.PROCESSED_PATH, DEV_DIRECTORY)
+        self.test_dir = os.path.join(self.PROCESSED_PATH, TEST_DIRECTORY)
         self.manifest_path = os.path.join(self.PROCESSED_PATH, MANIFEST_NAME)
         os.makedirs(self.RAW_PATH, exist_ok=True)
         os.makedirs(self.PROCESSED_PATH, exist_ok=True)
-        for directory in (self.train_dir, self.val_dir, self.test_dir):
+        for directory in (self.dev_dir, self.test_dir):
             os.makedirs(directory, exist_ok=True)
 
     def process_and_save(
         self,
         test_ratio: float = 0.3,
-        val_ratio: float = 0.2,
+        n_folds: int = 5,
         seed: int = 42,
         manual_train_ids: list[str] | None = None,
         manual_test_ids: list[str] | None = None,
@@ -91,27 +103,28 @@ class OasisDataProcessor:
         """Executes the complete ETL and patient-split pipeline.
 
         Parses the metadata CSV, scans the raw folder, excludes subjects that
-        cannot be used (with a reason), splits the remaining Subject IDs into
-        train, val, and test cohorts with `split_subjects`, extracts the central
-        2D axial slice of every volume into a staging directory, publishes the
-        staged files, writes the split manifest, and verifies the written
-        layout against it.
+        cannot be used (with a reason), splits the remaining Subject IDs into a
+        test cohort and cross-validation folds with `split_folds`, extracts the
+        central 2D axial slice of every volume into a staging directory,
+        publishes the staged files, writes the split manifest, and verifies the
+        written layout against it.
 
         Args:
             test_ratio: Share of all subjects placed in the test cohort.
                 Defaults to 0.3 (30%).
-            val_ratio: Share of the non-test subjects placed in the validation
-                cohort. Defaults to 0.2 (20%).
+            n_folds: Number of cross-validation folds of the non-test
+                subjects. Defaults to 5.
             seed: Random seed for deterministic subject cohort partitioning.
                 Defaults to 42.
             manual_train_ids: Optional list of Subject IDs forced into the
-                training set. Defaults to None.
+                training cohort of every fold. Defaults to None.
             manual_test_ids: Optional list of Subject IDs forced into the
-                testing set. Defaults to None.
+                test cohort. Defaults to None.
 
         Raises:
             ValueError: If an override is malformed, unknown (or excluded), or
-                in both lists, or if a cohort would lack one of the classes.
+                in both lists, or if the test cohort or a fold would lack one
+                of the classes.
         """
         labels = self._parse_csv()
         files_by_subject, seen_subjects, skipped_files = self._scan_raw()
@@ -121,36 +134,36 @@ class OasisDataProcessor:
             manual_train_ids or [], manual_test_ids or [], eligible
         )
 
-        split = split_subjects(
+        scheme = split_folds(
             eligible,
+            n_folds,
             test_ratio,
-            val_ratio,
             seed,
             manual_train_ids,
             manual_test_ids,
         )
 
         print(
-            f"Splitting complete: {len(split.train)} Train, {len(split.val)} Val, "
-            f"{len(split.test)} Test subjects, {len(self.excluded)} excluded."
+            f"Splitting complete: {len(scheme.dev)} dev subjects in {n_folds} "
+            f"folds of {[len(fold) for fold in scheme.folds]}, "
+            f"{len(scheme.test)} test subjects, {len(self.excluded)} excluded."
         )
 
         staging_root = os.path.join(self.PROCESSED_PATH, STAGING_NAME)
         shutil.rmtree(staging_root, ignore_errors=True)
         try:
-            self._stage_split(split, eligible, files_by_subject, staging_root)
+            self._stage_split(scheme, eligible, files_by_subject, staging_root)
             self._publish(staging_root)
             write_manifest(
                 self.manifest_path,
                 build_manifest(
-                    split=split,
+                    scheme=scheme,
                     labels=eligible,
                     file_counts={s: len(f) for s, f in files_by_subject.items()},
                     excluded=self.excluded,
                     skipped_files=skipped_files,
                     seed=seed,
                     test_ratio=test_ratio,
-                    val_ratio=val_ratio,
                     manual_train_ids=manual_train_ids,
                     manual_test_ids=manual_test_ids,
                 ),
@@ -259,18 +272,18 @@ class OasisDataProcessor:
 
     def _stage_split(
         self,
-        split: SubjectSplit,
+        scheme: FoldSplit,
         labels: dict[str, int],
         files_by_subject: dict[str, list[str]],
         staging_root: str,
     ) -> None:
-        """Writes every cohort's tensors into the staging directory.
+        """Writes the tensors of `dev/` and `test/` into the staging directory.
 
         Args:
-            split: The three cohorts.
+            scheme: The test cohort and the folds.
             labels: Canonical subject ID to binary label.
             files_by_subject: Usable volumes per subject.
-            staging_root: Directory that receives one sub-directory per cohort.
+            staging_root: Directory that receives `dev/` and `test/`.
 
         Raises:
             Exception: Any error from reading or saving a volume. A volume that
@@ -278,9 +291,8 @@ class OasisDataProcessor:
                 subject is never published with missing exams.
         """
         for name, subjects in (
-            ("train", split.train),
-            ("val", split.val),
-            ("test", split.test),
+            (DEV_DIRECTORY, scheme.dev),
+            (TEST_DIRECTORY, scheme.test),
         ):
             output_dir = os.path.join(staging_root, name)
             os.makedirs(output_dir)
@@ -317,20 +329,16 @@ class OasisDataProcessor:
         )
 
     def _publish(self, staging_root: str) -> None:
-        """Replaces the `.pt` files of the cohort directories with the staged ones.
+        """Replaces the `.pt` files of `dev/` and `test/` with the staged ones.
 
         Only `.pt` files are removed; the directories and any other file in
         them stay.
 
         Args:
-            staging_root: Directory holding the staged `train`, `val`, `test`.
+            staging_root: Directory holding the staged `dev` and `test`.
         """
-        final_dirs = {
-            "train": self.train_dir,
-            "val": self.val_dir,
-            "test": self.test_dir,
-        }
-        for name in COHORT_NAMES:
+        final_dirs = {DEV_DIRECTORY: self.dev_dir, TEST_DIRECTORY: self.test_dir}
+        for name in DIRECTORY_NAMES:
             for stale in glob.glob(os.path.join(final_dirs[name], "*.pt")):
                 os.remove(stale)
             staged_dir = os.path.join(staging_root, name)

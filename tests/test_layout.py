@@ -13,14 +13,15 @@ import json
 from pathlib import Path
 
 import pytest
+from conftest import GOLDEN_CONFIG_ID
 
 from dementia_boost.core.identity import Paradigm, RunSpec, config_id, label
 from dementia_boost.core.layout import ConfigCollisionError, ResultsLayout
 
 
 def _qtl(**overrides) -> RunSpec:
-    """The Qiskit QTL spec of the full-dataset runs, used as the worked example
-    (6 qubits, 4 layers; `config_id` `ed2f03b85c3f`)."""
+    """The reference Qiskit QTL spec, used as the worked example (6 qubits,
+    4 layers; `config_id` `GOLDEN_CONFIG_ID`)."""
     fields = {
         "paradigm": Paradigm.QISKIT_QTL,
         "lr": 1e-4,
@@ -30,7 +31,8 @@ def _qtl(**overrides) -> RunSpec:
         "batch_size": 64,
         "split_id": "a67d86da5bb4",
         "seed": 3,
-        "ansatz": "paper",
+        "fold": 0,
+        "embedding": "angle",
         "n_qubits": 6,
         "n_layers": 4,
         "gradient": "spsa_loss_level",
@@ -52,26 +54,26 @@ class TestPaths:
     def test_paths_follow_the_documented_layout(
         self, layout: ResultsLayout, tmp_path: Path
     ) -> None:
-        """Checkpoint, history, config, metrics, and plots sit under
-        `<kind>/<paradigm>/<config_id>/`."""
+        """Checkpoint and history sit under `<kind>/<paradigm>/<config_id>/
+        fold_<i>/`; config, metrics, and plots under the configuration."""
         spec = _qtl()
-        base = "qiskit_qtl/ed2f03b85c3f"
+        base = f"qiskit_qtl/{GOLDEN_CONFIG_ID}"
         assert layout.checkpoint_path(spec) == str(
-            tmp_path / "checkpoints" / base / "seed_3.pt"
+            tmp_path / "checkpoints" / base / "fold_0" / "seed_3.pt"
         )
         assert layout.history_path(spec) == str(
-            tmp_path / "histories" / base / "seed_3.json"
+            tmp_path / "histories" / base / "fold_0" / "seed_3.json"
         )
         assert layout.config_path(spec) == str(
             tmp_path / "histories" / base / "config.json"
         )
-        assert layout.metrics_path("qiskit_qtl", "ed2f03b85c3f", "val") == str(
+        assert layout.metrics_path("qiskit_qtl", GOLDEN_CONFIG_ID, "val") == str(
             tmp_path / "metrics" / base / "val_results.json"
         )
-        assert layout.metrics_path("qiskit_qtl", "ed2f03b85c3f", "test") == str(
+        assert layout.metrics_path("qiskit_qtl", GOLDEN_CONFIG_ID, "test") == str(
             tmp_path / "metrics" / base / "test_results.json"
         )
-        assert layout.plots_dir("qiskit_qtl", "ed2f03b85c3f") == str(
+        assert layout.plots_dir("qiskit_qtl", GOLDEN_CONFIG_ID) == str(
             tmp_path / "plots" / base
         )
 
@@ -85,6 +87,20 @@ class TestPaths:
             == Path(layout.checkpoint_path(second)).parent
         )
         assert layout.checkpoint_path(first) != layout.checkpoint_path(second)
+
+    def test_folds_of_one_configuration_share_its_directory(
+        self, layout: ResultsLayout
+    ) -> None:
+        """The same configuration and seed on two folds, each with its own
+        backbone, sit in two fold directories of one configuration."""
+        first = _qtl(fold=0)
+        second = _qtl(fold=1, backbone_id="a" * 12)
+        assert layout.checkpoint_path(first) != layout.checkpoint_path(second)
+        assert (
+            Path(layout.checkpoint_path(first)).parent.parent
+            == Path(layout.checkpoint_path(second)).parent.parent
+        )
+        assert layout.config_path(first) == layout.config_path(second)
 
     def test_a_changed_configuration_gets_its_own_directory(
         self, layout: ResultsLayout
@@ -134,7 +150,7 @@ class TestHistoryFiles:
         other_layers = dataclasses.replace(_qtl(), n_layers=3)
         baseline = _qtl(
             paradigm=Paradigm.BASELINE,
-            ansatz=None,
+            embedding=None,
             n_qubits=None,
             n_layers=None,
             gradient=None,
@@ -213,31 +229,35 @@ class TestIsDone:
 class TestWriteConfig:
     """Validates `config.json` and the collision check."""
 
-    def test_writes_the_spec_without_the_seed_and_the_label(
+    def test_writes_the_spec_without_its_run_only_fields(
         self, layout: ResultsLayout
     ) -> None:
-        """The config file names the configuration, not one seed."""
+        """The config file names the configuration, not one seed, fold, or
+        backbone."""
         spec = _qtl()
         layout.write_config(spec)
 
         payload = json.loads(Path(layout.config_path(spec)).read_text())
 
         expected = spec.to_dict()
-        del expected["seed"]
+        for name in ("seed", "fold", "backbone_id"):
+            del expected[name]
         assert payload == {
             "config_id": config_id(spec),
             "label": label(spec, include_seed=False),
             "spec": expected,
         }
 
-    def test_other_seeds_of_the_configuration_can_be_written_again(
+    def test_other_seeds_and_folds_of_the_configuration_can_be_written_again(
         self, layout: ResultsLayout
     ) -> None:
-        """Writing the config for a second seed leaves the file unchanged."""
+        """Writing the config for another seed, or another fold with its own
+        backbone, leaves the file unchanged instead of reporting a collision."""
         layout.write_config(_qtl(seed=3))
         before = Path(layout.config_path(_qtl())).read_bytes()
 
         layout.write_config(_qtl(seed=4))
+        layout.write_config(_qtl(fold=2, backbone_id="a" * 12))
 
         assert Path(layout.config_path(_qtl())).read_bytes() == before
 

@@ -37,7 +37,7 @@ def test_central_differences_match_the_derivative_of_the_cosine() -> None:
 
 def test_the_same_seed_gives_the_same_result_and_another_seed_does_not() -> None:
     """Random weights and inputs come only from the given seed."""
-    choice = CircuitChoice(embedding="paper", block="paper", reupload=False)
+    choice = CircuitChoice(embedding="angle", block="paper", reupload=False)
 
     first = _diagnose_small(choice, seed=0)
     again = _diagnose_small(choice, seed=0)
@@ -50,7 +50,7 @@ def test_the_same_seed_gives_the_same_result_and_another_seed_does_not() -> None
 def test_reports_counts_and_finite_statistics() -> None:
     """The paper's block on two qubits and one layer has 2 input angles and 6
     weights, so SPSA perturbs 8 values; every statistic is finite."""
-    result = _diagnose_small(CircuitChoice("paper", "paper", False), seed=0)
+    result = _diagnose_small(CircuitChoice("angle", "paper", False), seed=0)
 
     assert (result.n_input_angles, result.n_weights, result.spsa_dimension) == (2, 6, 8)
     statistics = [
@@ -66,13 +66,13 @@ def test_reports_counts_and_finite_statistics() -> None:
 
 
 def test_default_choices_cover_every_block_and_every_embedding() -> None:
-    """Every block appears with the paper's embedding, with and without
+    """Every block appears with the angle embedding, with and without
     re-uploading, and every embedding with the paper's block, each once."""
     choices = default_choices()
 
     assert len(choices) == len(set(choices))
     for block in BLOCKS:
-        assert CircuitChoice("paper", block, False) in choices
-        assert CircuitChoice("paper", block, True) in choices
+        assert CircuitChoice("angle", block, False) in choices
+        assert CircuitChoice("angle", block, True) in choices
     for embedding in EMBEDDINGS:
         assert CircuitChoice(embedding, "paper", False) in choices

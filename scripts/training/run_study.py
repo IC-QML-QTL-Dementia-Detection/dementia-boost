@@ -1,12 +1,14 @@
 """Runs a parameter study of the Qiskit QTL head, or one shard of it.
 
 A study file (TOML, under `configs/studies/`) lists the cells of one stage of
-the parameter search and the seeds each cell runs; `dementia_boost.training.grid`
-describes the format. This script selects the baseline backbone on
-validation, checks that it was trained on the split on disk, expands the study
-into its runs, writes the study manifest, extracts the backbone features once,
-and trains the runs of its shard that have no checkpoint yet, each through
-`train_qiskit_qtl_run`, the same code as the Qiskit training script.
+the parameter search, the seeds each cell runs, and optionally the folds;
+`dementia_boost.training.grid` describes the format. This script selects the
+backbone of each of the study's folds on that fold's validation cohort, checks
+that it was trained on the split on disk, expands the study into its runs,
+writes the study manifest, extracts each fold's features once (only for the
+folds its shard needs), and trains the runs of its shard that have no
+checkpoint yet, each through `train_qiskit_qtl_run`, the same code as the
+Qiskit training script.
 
 Sharding: `--shard i/k` trains every k-th run starting at run i, so k
 processes started with `0/k` to `k-1/k` split the study without overlap. A
@@ -36,12 +38,10 @@ import torch
 from dementia_boost.core.identity import RunSpec, config_id, label
 from dementia_boost.core.layout import ResultsLayout
 from dementia_boost.data.data_loader import OasisDataLoader
-from dementia_boost.data.embedding_cache import FeatureCacheManager
-from dementia_boost.data.split_manifest import read_split_id
-from dementia_boost.models.builder import load_baseline_backbone
+from dementia_boost.data.split_manifest import read_n_folds
 from dementia_boost.models.quantum_cnn import resolve_qiskit_estimator
 from dementia_boost.telemetry.logger import setup_logger
-from dementia_boost.telemetry.selection import select_backbone
+from dementia_boost.training.fold_features import FoldFeatureCache
 from dementia_boost.training.grid import (
     Study,
     StudyCollisionError,
@@ -50,9 +50,10 @@ from dementia_boost.training.grid import (
     finished_run_seconds,
     load_study,
     overlapping_studies,
-    parse_shard,
     run_pending,
     shard,
+    shard_argument,
+    study_folds,
     write_study_manifest,
 )
 from dementia_boost.training.qiskit_run import train_qiskit_qtl_run
@@ -75,7 +76,7 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("study", help="Path of the TOML study file.")
     parser.add_argument(
         "--shard",
-        type=_shard_argument,
+        type=shard_argument,
         default=(0, 1),
         metavar="I/K",
         help="Train only shard I of K (round-robin over the run list); "
@@ -96,24 +97,6 @@ def parse_arguments() -> argparse.Namespace:
         "and write nothing.",
     )
     return parser.parse_args()
-
-
-def _shard_argument(text: str) -> tuple[int, int]:
-    """Parses `--shard` for argparse.
-
-    Args:
-        text: The argument as typed, `i/k`.
-
-    Returns:
-        The pair `(index, count)`.
-
-    Raises:
-        argparse.ArgumentTypeError: If the text is not a valid shard.
-    """
-    try:
-        return parse_shard(text)
-    except ValueError as error:
-        raise argparse.ArgumentTypeError(str(error)) from error
 
 
 def _positive_int(text: str) -> int:
@@ -152,9 +135,13 @@ def print_dry_run(
         count: The number of shards to report.
         layout: Where checkpoints, histories, and other manifests are.
     """
-    per_cell = len(study.seeds)
+    per_cell = len(specs) // len(study.cells())
     done = [layout.is_done(spec) for spec in specs]
-    print(f"Study {study.name}: {len(study.cells())} cells x {per_cell} seeds")
+    n_folds = per_cell // len(study.seeds)
+    print(
+        f"Study {study.name}: {len(study.cells())} cells x {n_folds} folds x "
+        f"{len(study.seeds)} seeds"
+    )
     print(f"Runs: {len(specs)}, done: {sum(done)}\n")
     for position, varied in enumerate(study.cells()):
         cell = slice(position * per_cell, (position + 1) * per_cell)
@@ -197,25 +184,22 @@ def main() -> None:
     torch.set_num_threads(arguments.threads)
     logger = setup_logger(f"study_{study.name}_shard_{index}of{count}")
     layout = ResultsLayout()
+    device = torch.device("cpu")
+    folds = FoldFeatureCache(
+        layout, OasisDataLoader(batch_size=FEATURE_BATCH_SIZE), device, logger
+    )
 
     try:
-        backbone = select_backbone(layout)
-    except (FileNotFoundError, ValueError) as error:
-        logger.error(f"Failed to select the baseline backbone: {error}")
-        sys.exit(1)
-
-    split_id = read_split_id(OasisDataLoader.RESULTS_PATH)
-    if backbone.split_id != split_id:
-        logger.error(
-            f"The selected baseline was trained on split {backbone.split_id}, but "
-            f"the data on disk is split {split_id}. Retrain the baselines."
-        )
-        sys.exit(1)
-
-    try:
-        specs = expand(study, backbone)
+        split_folds = range(read_n_folds(OasisDataLoader.RESULTS_PATH))
+        backbones = {
+            fold: folds.backbone(fold) for fold in study_folds(study, split_folds)
+        }
+        specs = expand(study, backbones)
     except StudyError as error:
         logger.error(f"Invalid study {study.name}: {error}")
+        sys.exit(1)
+    except (FileNotFoundError, ValueError) as error:
+        logger.error(f"Failed to select the baseline backbones: {error}")
         sys.exit(1)
 
     if arguments.dry_run:
@@ -223,7 +207,7 @@ def main() -> None:
         return
 
     try:
-        write_study_manifest(study, backbone, specs, layout)
+        write_study_manifest(study, backbones, specs, layout)
     except StudyCollisionError as error:
         logger.error(str(error))
         sys.exit(1)
@@ -231,41 +215,20 @@ def main() -> None:
     own = shard(specs, index, count)
     logger.info(
         f"Study {study.name}, shard {index}/{count}: {len(own)} of {len(specs)} "
-        f"runs, {arguments.threads} thread(s), backbone {label(backbone)}."
-    )
-
-    device = torch.device("cpu")
-    feature_extractor = load_baseline_backbone(layout.checkpoint_path(backbone), device)
-    raw_loaders = OasisDataLoader(batch_size=FEATURE_BATCH_SIZE)
-    logger.info("Extracting the training and validation features once...")
-    train_features, train_labels = FeatureCacheManager.extract_features(
-        feature_extractor=feature_extractor,
-        data_loader=raw_loaders.get_data_loader("train"),
-        device=device,
-    )
-    val_features, val_labels = FeatureCacheManager.extract_features(
-        feature_extractor=feature_extractor,
-        data_loader=raw_loaders.get_data_loader("val"),
-        device=device,
+        f"runs on folds {sorted(backbones)}, {arguments.threads} thread(s)."
     )
 
     def train(spec: RunSpec) -> None:
-        """Trains one run on the cached features at the spec's batch size."""
+        """Trains one run on its fold's cached features at its batch size."""
+        if spec.fold is None:
+            raise ValueError(f"{label(spec)} has no fold.")
+        fold = folds.get(spec.fold)
+        train_loader, val_loader = fold.loaders(spec.batch_size)
         train_qiskit_qtl_run(
             spec,
-            feature_extractor=feature_extractor,
-            train_loader=FeatureCacheManager.create_cached_loader(
-                features=train_features,
-                labels=train_labels,
-                batch_size=spec.batch_size,
-                shuffle=True,
-            ),
-            val_loader=FeatureCacheManager.create_cached_loader(
-                features=val_features,
-                labels=val_labels,
-                batch_size=spec.batch_size,
-                shuffle=False,
-            ),
+            feature_extractor=fold.feature_extractor,
+            train_loader=train_loader,
+            val_loader=val_loader,
             layout=layout,
             logger=logger,
             device=device,

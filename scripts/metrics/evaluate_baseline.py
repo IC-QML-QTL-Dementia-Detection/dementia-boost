@@ -1,13 +1,13 @@
 """Batch evaluation engine for classical baseline CNN models on NIfTI data.
 
 This script finds every finished baseline run through its training history,
-executes inference on the validation and test cohorts for each configuration,
+executes inference on its fold's validation cohort and on the test cohort,
 computes comprehensive binary classification metrics (Accuracy, Precision,
 Recall, F1-score, AUC-ROC, log loss, Confusion Matrix), aggregates statistical
-distributions across the seeds of a configuration, and serializes one telemetry
-payload per cohort to JSON. Validation metrics are only for model selection (the
-transfer learning scripts read them to pick a backbone); test metrics are only
-reported.
+distributions across the folds and seeds of a configuration, and serializes one
+telemetry payload per cohort to JSON. Validation metrics are only for model
+selection (the transfer learning scripts read them to pick each fold's
+backbone); test metrics are only reported.
 """
 
 import sys
@@ -63,18 +63,15 @@ def main() -> None:
     device = get_device()
 
     loader_manager = OasisDataLoader(batch_size=DEFAULT_BATCH_SIZE)
-    loaders = {
-        cohort: loader_manager.get_data_loader(cohort) for cohort in ("val", "test")
-    }
 
     outcome = evaluate_paradigm(
         ResultsLayout(),
         Paradigm.BASELINE,
         build_model,
-        loaders,
+        loader_manager.evaluation_loaders,
         device,
         logger,
-        subjects={cohort: loader_manager.get_subject_ids(cohort) for cohort in loaders},
+        fold_subjects=loader_manager.evaluation_subjects,
     )
     if not outcome:
         logger.error("No finished baseline runs found. Run train_baseline.py first.")

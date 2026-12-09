@@ -21,7 +21,7 @@ import torch
 from qiskit.circuit import ParameterVector, QuantumCircuit
 from torch import Tensor
 
-DEFAULT_EMBEDDING: str = "paper"
+DEFAULT_EMBEDDING: str = "angle"
 ZZ_REPETITIONS: int = 2
 
 
@@ -30,7 +30,8 @@ class Embedding:
     """An embedding: its angle function, its width, and its circuit part.
 
     Attributes:
-        name: Registry name, recorded as the `ansatz` of a run specification.
+        name: Registry name, recorded as the `embedding` of a run
+            specification.
         n_features: Maps the number of qubits to the number of gate angles.
         angles: Maps scaled inputs `(Batch, n_qubits)` to gate angles
             `(Batch, n_features)`.
@@ -202,7 +203,7 @@ def get_embedding(name: str) -> Embedding:
     """Looks an embedding up by its registry name.
 
     Args:
-        name: Registry name, such as `"paper"` or `"zz_feature_map"`.
+        name: Registry name, such as `"angle"` or `"zz_feature_map"`.
 
     Returns:
         The registered embedding.

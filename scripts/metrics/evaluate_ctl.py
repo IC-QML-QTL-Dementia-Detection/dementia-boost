@@ -61,18 +61,15 @@ def main() -> None:
     device = get_device()
 
     loader_manager = OasisDataLoader(batch_size=DEFAULT_BATCH_SIZE)
-    loaders = {
-        cohort: loader_manager.get_data_loader(cohort) for cohort in ("val", "test")
-    }
 
     outcome = evaluate_paradigm(
         ResultsLayout(),
         Paradigm.CTL,
         build_model,
-        loaders,
+        loader_manager.evaluation_loaders,
         device,
         logger,
-        subjects={cohort: loader_manager.get_subject_ids(cohort) for cohort in loaders},
+        fold_subjects=loader_manager.evaluation_subjects,
     )
     if not outcome:
         logger.error("No finished CTL runs found. Run train_ctl_multiseed.py first.")

@@ -160,7 +160,7 @@ def _instructions(
 def _angle_embedding_gates(
     n_qubits: int,
 ) -> list[tuple[str, tuple[int, ...], tuple[str, ...]]]:
-    """Lists the gates of the `paper` embedding: Hadamards, then `RZ(x_i)`."""
+    """Lists the gates of the `angle` embedding: Hadamards, then `RZ(x_i)`."""
     gates = [("h", (q,), ()) for q in range(n_qubits)]
     gates += [("rz", (q,), (f"x[{q}]",)) for q in range(n_qubits)]
     return gates

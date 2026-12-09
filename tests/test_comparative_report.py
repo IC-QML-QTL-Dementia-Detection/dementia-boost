@@ -33,8 +33,8 @@ def _payload(
         cohort: Cohort marker of the payload.
         runs: Mapping of run ID to its metrics; missing metrics default to 0.5,
             `log_loss` to 0.7, the labels to `_LABELS`, the probabilities to
-            values that vary, and the confusion matrix to a run that predicts
-            both classes.
+            values that vary, the confusion matrix to a run that predicts both
+            classes, the seed to the run's position, and the fold to 0.
         split_id: Split the configuration was trained on.
         config: Configuration ID the results belong to.
 
@@ -45,6 +45,8 @@ def _payload(
     individual = [
         {
             "run_id": run_id,
+            "seed": position,
+            "fold": 0,
             "log_loss": 0.7,
             "y_true": _LABELS,
             "y_prob": [0.2, 0.6, 0.3, 0.4, 0.7],
@@ -52,7 +54,7 @@ def _payload(
             **{name: 0.5 for name in _METRICS},
             **metrics,
         }
-        for run_id, metrics in runs.items()
+        for position, (run_id, metrics) in enumerate(runs.items())
     ]
     stats = {}
     for name in _METRICS:
@@ -136,11 +138,34 @@ class TestChanceReference:
         reference = _report(ctl=_paradigm(val, test))["chance_reference"]
 
         assert list(reference) == ["test", "validation"]
-        assert reference["test"]["majority_class_accuracy"] == pytest.approx(0.6)
+        assert reference["test"]["majority_class_accuracy"] == {"0": pytest.approx(0.6)}
         assert reference["test"]["collapsed_runs"]["ctl"]["only_negative"] == 2
         assert reference["test"]["collapsed_runs"]["ctl"]["constant_output"] == 1
         assert reference["validation"]["collapsed_runs"]["ctl"]["only_negative"] == 1
         assert reference["validation"]["collapsed_runs"]["ctl"]["constant_output"] == 0
+
+    def test_each_fold_has_its_own_majority_class_and_counts(self) -> None:
+        """Validation folds hold other patients, so each run is compared with
+        its own fold's majority class, and counts are given per fold and in
+        total."""
+        all_negative = {"confusion_matrix": [[3, 0], [2, 0]], "accuracy": 0.7}
+        val = {
+            "a": {"fold": 0, "accuracy": 0.8},
+            "b": {**all_negative, "fold": 1, "y_true": [0, 1, 1, 1, 1]},
+        }
+
+        reference = _report(ctl=_paradigm(val, {"a": {}}))["chance_reference"]
+
+        validation = reference["validation"]
+        assert validation["majority_class_accuracy"] == {
+            "0": pytest.approx(0.6),
+            "1": pytest.approx(0.8),
+        }
+        collapsed = validation["collapsed_runs"]["ctl"]
+        assert collapsed["only_negative"] == 1
+        assert collapsed["at_or_below_majority"] == 1
+        assert collapsed["per_fold"]["1"]["only_negative"] == 1
+        assert collapsed["per_fold"]["0"]["only_negative"] == 0
 
     def test_paradigms_scored_on_different_labels_are_refused(self) -> None:
         """All paradigms of one cohort must be scored on the same slices."""
@@ -164,6 +189,35 @@ class TestHeadlineNumbers:
         shown = report["comparisons"]["test"]["auc"]["paradigms"]["baseline"]
         assert shown["mean"] == pytest.approx(0.7)
         assert shown["std"] == pytest.approx(0.1)
+
+    def test_spread_across_seeds_and_folds_is_shown(self) -> None:
+        """Next to the overall spread the report separates the spread across
+        folds from the spread across seeds."""
+        runs = {
+            "a": {"auc": 0.5, "seed": 0, "fold": 0},
+            "b": {"auc": 0.7, "seed": 0, "fold": 1},
+            "c": {"auc": 0.5, "seed": 1, "fold": 0},
+            "d": {"auc": 0.7, "seed": 1, "fold": 1},
+        }
+
+        report = _report(baseline=_paradigm(runs))
+
+        shown = report["comparisons"]["test"]["auc"]["paradigms"]["baseline"]
+        assert shown["fold_std"] == pytest.approx(0.1)
+        assert shown["seed_std"] == pytest.approx(0.0)
+
+    def test_ensemble_of_the_fold_models_is_reported_on_test(self) -> None:
+        """Each paradigm gets the test metrics of its per-seed fold ensemble."""
+        runs = {
+            "a": {"seed": 0, "fold": 0},
+            "b": {"seed": 0, "fold": 1},
+        }
+
+        report = _report(baseline=_paradigm(runs))
+
+        ensemble = report["ensemble"]["baseline"]
+        assert (ensemble["seeds"], ensemble["folds"]) == (1, 2)
+        assert set(ensemble) >= {"auc", "accuracy"}
 
     def test_deltas_use_the_means(self) -> None:
         """Percentage deltas compare the mean of each paradigm."""
@@ -223,7 +277,7 @@ class TestValidationStatistics:
         report = _report(baseline=_paradigm({"a": {}}))
 
         shown = report["comparisons"]["validation"]["auc"]["paradigms"]["baseline"]
-        assert set(shown) == {"mean", "std"}
+        assert set(shown) == {"mean", "std", "seed_std", "fold_std"}
 
     def test_validation_deltas_use_the_validation_means(self) -> None:
         """Percentage deltas of the validation entries compare validation means."""

@@ -49,18 +49,24 @@ def load_runs(
 
 
 def group_by_config(runs: list[TrainingHistory]) -> dict[str, list[TrainingHistory]]:
-    """Groups runs by configuration, so the seeds of one configuration sit together.
+    """Groups runs by configuration, so the runs of one configuration sit together.
 
     Args:
         runs: Histories, for example from `load_runs`.
 
     Returns:
-        A mapping from `config_id` to its runs sorted by seed.
+        A mapping from `config_id` to its runs sorted by fold, then seed.
     """
     groups: dict[str, list[TrainingHistory]] = {}
     for run in runs:
         groups.setdefault(config_id(run.spec), []).append(run)
     return {
-        key: sorted(members, key=lambda run: run.spec.seed)
+        key: sorted(
+            members,
+            key=lambda run: (
+                run.spec.fold if run.spec.fold is not None else -1,
+                run.spec.seed,
+            ),
+        )
         for key, members in groups.items()
     }
