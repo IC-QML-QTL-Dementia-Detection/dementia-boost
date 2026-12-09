@@ -30,18 +30,28 @@ its table varies, so analysis can select the configurations of a study.
 """
 
 import dataclasses
+import glob
 import itertools
 import json
 import os
 import re
+import statistics
 import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from logging import Logger
 from typing import Any
 
 from dementia_boost.core.atomic import atomic_path
-from dementia_boost.core.identity import RunSpec, config_id, run_id, short_hash
+from dementia_boost.core.identity import (
+    RunSpec,
+    config_id,
+    label,
+    run_id,
+    short_hash,
+)
 from dementia_boost.core.layout import ResultsLayout
 from dementia_boost.models.quantum_cnn import BLOCKS, EMBEDDINGS
+from dementia_boost.telemetry.metrics import MetricsAnalyzer
 from dementia_boost.training.qiskit_run import build_qiskit_qtl_spec
 
 TOP_LEVEL_KEYS: frozenset[str] = frozenset({"name", "seeds", "fixed", "grid"})
@@ -318,6 +328,98 @@ def read_study_manifest(name: str, layout: ResultsLayout) -> dict[str, Any]:
     """
     with open(layout.study_manifest_path(name)) as handle:
         return json.load(handle)
+
+
+def run_pending(
+    specs: Sequence[RunSpec],
+    layout: ResultsLayout,
+    train: Callable[[RunSpec], object],
+    logger: Logger,
+) -> list[RunSpec]:
+    """Trains the runs whose checkpoint does not exist yet, in list order.
+
+    This is what makes a killed shard restartable: started again with the
+    same arguments, it skips every finished run and trains the rest. A run
+    killed before its checkpoint was written is trained again from the start.
+
+    Args:
+        specs: The runs of one shard.
+        layout: Where the checkpoints are looked up.
+        train: Trains one run and writes its checkpoint.
+        logger: Logger of the skipped runs.
+
+    Returns:
+        The runs that were trained.
+    """
+    trained = []
+    for spec in specs:
+        if layout.is_done(spec):
+            logger.info(f"Skipping {label(spec)}: its checkpoint exists.")
+            continue
+        train(spec)
+        trained.append(spec)
+    return trained
+
+
+def overlapping_studies(
+    name: str, specs: Sequence[RunSpec], layout: ResultsLayout
+) -> dict[str, list[str]]:
+    """Finds the configurations a study shares with other recorded studies.
+
+    Two studies listing one configuration would train its runs twice if their
+    shards ran at the same time (safe, since the checkpoint write is atomic,
+    but wasted time). Studies run one after the other share finished runs
+    instead, which the skip check handles.
+
+    Args:
+        name: The study's own name, left out of the search.
+        specs: The study's runs, as `expand` returns them.
+        layout: Where the other studies' manifests are.
+
+    Returns:
+        Per other study with a shared configuration, the shared `config_id`s
+        in sorted order. Studies without a manifest yet are not seen.
+    """
+    own = {config_id(spec) for spec in specs}
+    directory = os.path.dirname(layout.study_manifest_path(name))
+    shared = {}
+    for path in sorted(glob.glob(os.path.join(directory, "*.json"))):
+        other = os.path.splitext(os.path.basename(path))[0]
+        if other == name:
+            continue
+        with open(path) as handle:
+            cells = json.load(handle)["cells"]
+        common = sorted(own & {cell["config_id"] for cell in cells})
+        if common:
+            shared[other] = common
+    return shared
+
+
+def finished_run_seconds(
+    specs: Sequence[RunSpec], layout: ResultsLayout
+) -> dict[str, float]:
+    """Measures the median training time of the finished runs of each cell.
+
+    Args:
+        specs: The runs of a study.
+        layout: Where the histories are.
+
+    Returns:
+        Per `config_id` with at least one finished run, the median over its
+        finished runs of the summed epoch durations (`duration_s`), in
+        seconds. A history without a checkpoint (a killed run) is left out.
+    """
+    durations: dict[str, list[float]] = {}
+    for spec in specs:
+        if not layout.is_done(spec):
+            continue
+        history = MetricsAnalyzer.load_history(layout.history_path(spec))
+        seconds = sum(record.duration_s for record in history.epochs)
+        durations.setdefault(config_id(spec), []).append(seconds)
+    return {
+        configuration: statistics.median(values)
+        for configuration, values in durations.items()
+    }
 
 
 def _seed_range(value: Any) -> range:

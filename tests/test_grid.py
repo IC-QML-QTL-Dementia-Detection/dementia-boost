@@ -15,14 +15,17 @@ from conftest import build_spec
 
 from dementia_boost.core.identity import Paradigm, RunSpec, config_id, run_id
 from dementia_boost.core.layout import ResultsLayout
+from dementia_boost.telemetry.logger import setup_logger
 from dementia_boost.training.grid import (
     Study,
     StudyCollisionError,
     StudyError,
     expand,
     load_study,
+    overlapping_studies,
     parse_shard,
     read_study_manifest,
+    run_pending,
     shard,
     write_study_manifest,
 )
@@ -195,6 +198,55 @@ class TestShards:
     def test_shard_is_parsed(self) -> None:
         """`2/8` is shard 2 of 8."""
         assert parse_shard("2/8") == (2, 8)
+
+
+class TestRunPending:
+    """Validates the loop that trains a shard's runs."""
+
+    def test_only_the_runs_without_a_checkpoint_are_trained(
+        self, tmp_path: Path
+    ) -> None:
+        """A restarted shard trains exactly the runs whose checkpoint is
+        missing, in list order."""
+        layout = ResultsLayout(str(tmp_path / "results"))
+        specs = expand(_study(tmp_path), _backbone())[:6]
+        for spec in specs[::2]:
+            path = Path(layout.checkpoint_path(spec))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"done")
+        trained: list[RunSpec] = []
+
+        result = run_pending(
+            specs, layout, trained.append, setup_logger("test_grid_pending")
+        )
+
+        assert trained == specs[1::2]
+        assert result == specs[1::2]
+
+
+class TestOverlap:
+    """Validates the report of configurations shared with other studies."""
+
+    def test_cells_shared_with_another_study_are_named(self, tmp_path: Path) -> None:
+        """Two studies listing one configuration would train its runs twice if
+        launched together; the other study and the shared ID are reported."""
+        layout = ResultsLayout(str(tmp_path / "results"))
+        first = _study(tmp_path)
+        first_specs = expand(first, _backbone())
+        write_study_manifest(first, _backbone(), first_specs, layout)
+
+        second = _study(
+            tmp_path,
+            'name = "other"\nseeds = [0, 3]\n[fixed]\nansatz = "rx"\nepochs = 5\n'
+            "[[grid]]\nn_layers = [4, 5]\n",
+        )
+        second_specs = expand(second, _backbone())
+
+        shared = config_id(second_specs[0])
+        assert overlapping_studies(second.name, second_specs, layout) == {
+            "demo": [shared]
+        }
+        assert overlapping_studies(first.name, first_specs, layout) == {}
 
 
 class TestManifest:
