@@ -185,7 +185,7 @@ class TestComparePaired:
     def test_a_constant_shift_is_found_with_its_sign_and_size(self) -> None:
         """A configuration better by 0.05 in every seed wins every pair, with a
         Hodges-Lehmann estimate of 0.05 inside its interval and a small p."""
-        better = _results(build_spec("qiskit_qtl", ansatz="rx"), _shifted(0.05))
+        better = _results(build_spec("qiskit_qtl", embedding="rx"), _shifted(0.05))
         worse = _results(build_spec("qiskit_qtl"), _shifted(0.0))
 
         auc = compare_paired(better, worse, _METRICS)["metrics"]["auc"]
@@ -200,7 +200,7 @@ class TestComparePaired:
         """Seeds present on one side only are counted, not paired."""
         first = _results(build_spec("qiskit_qtl"), _shifted(0.0, range(0, 20)))
         second = _results(
-            build_spec("qiskit_qtl", ansatz="rx"), _shifted(0.0, range(10, 30))
+            build_spec("qiskit_qtl", embedding="rx"), _shifted(0.0, range(10, 30))
         )
 
         result = compare_paired(first, second, _METRICS)
@@ -230,7 +230,7 @@ class TestComparePaired:
         """Two configurations without a common seed cannot be paired."""
         first = _results(build_spec("qiskit_qtl"), _shifted(0.0, range(0, 5)))
         second = _results(
-            build_spec("qiskit_qtl", ansatz="rx"), _shifted(0.0, range(5, 9))
+            build_spec("qiskit_qtl", embedding="rx"), _shifted(0.0, range(5, 9))
         )
         with pytest.raises(ValueError, match="seed"):
             compare_paired(first, second, _METRICS)
@@ -408,13 +408,13 @@ class TestPairingAssumption:
     def test_same_block_different_embedding_starts_identically(self) -> None:
         """The embedding has no weights, so one seed gives identical pre-net,
         post-net, and circuit weights."""
-        first = _initial_head(7, embedding="paper").state_dict()
+        first = _initial_head(7, embedding="angle").state_dict()
         second = _initial_head(7, embedding="zz_feature_map").state_dict()
 
         assert first.keys() == second.keys()
         assert all(torch.equal(first[key], second[key]) for key in first)
         assert share_initial_weights(
-            build_spec("qiskit_qtl"), build_spec("qiskit_qtl", ansatz="rx")
+            build_spec("qiskit_qtl"), build_spec("qiskit_qtl", embedding="rx")
         )
 
     def test_a_different_block_shifts_every_later_draw(self) -> None:
@@ -426,7 +426,7 @@ class TestPairingAssumption:
         assert not torch.equal(first["pre_net.weight"], second["pre_net.weight"])
         assert not share_initial_weights(
             build_spec("qiskit_qtl"),
-            build_spec("qiskit_qtl", block="trainable_zz"),
+            build_spec("qiskit_qtl", ansatz="trainable_zz"),
         )
 
     @pytest.mark.parametrize(

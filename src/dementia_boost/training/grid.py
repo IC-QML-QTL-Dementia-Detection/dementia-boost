@@ -177,7 +177,7 @@ def expand(study: Study, backbone: RunSpec) -> list[RunSpec]:
     Raises:
         StudyError: If a cell is not a valid Qiskit QTL spec (for example a
             field the paradigm forbids), names an unregistered embedding or
-            block, or has the same configuration as an earlier cell.
+            Ansatz, or has the same configuration as an earlier cell.
     """
     specs = []
     seen: dict[str, dict[str, Any]] = {}
@@ -468,16 +468,16 @@ def _check_fields(table: Any, where: str) -> None:
 
 
 def _check_registries(fields: Mapping[str, Any], varied: Mapping[str, Any]) -> None:
-    """Checks that a cell names a registered embedding and block.
+    """Checks that a cell names a registered embedding and Ansatz.
 
     Args:
         fields: All fields of the cell.
         varied: The cell's varied values, for the error message.
 
     Raises:
-        StudyError: If the embedding or the block is not registered.
+        StudyError: If the embedding or the Ansatz is not registered.
     """
-    for field, registry in (("ansatz", EMBEDDINGS), ("block", BLOCKS)):
+    for field, registry in (("embedding", EMBEDDINGS), ("ansatz", BLOCKS)):
         if field in fields and fields[field] not in registry:
             raise StudyError(
                 f"Cell {varied or fields}: {field} {fields[field]!r} is not one "

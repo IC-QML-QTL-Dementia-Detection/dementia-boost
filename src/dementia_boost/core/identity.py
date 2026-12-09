@@ -36,8 +36,8 @@ DEFAULT_CLASSICAL_HEAD = "paper"
 _CLASSICAL_HEAD_FIELDS = ("head", "hidden_features")
 _HEAD_FIELDS = (
     *_CLASSICAL_HEAD_FIELDS,
+    "embedding",
     "ansatz",
-    "block",
     "reupload",
     "n_qubits",
     "n_layers",
@@ -50,7 +50,7 @@ _REQUIRED: dict[Paradigm, tuple[str, ...]] = {
     Paradigm.BASELINE: (),
     Paradigm.CTL: ("backbone_id",),
     Paradigm.QISKIT_QTL: (
-        "ansatz",
+        "embedding",
         "n_qubits",
         "n_layers",
         "gradient",
@@ -61,8 +61,8 @@ _REQUIRED: dict[Paradigm, tuple[str, ...]] = {
 _FORBIDDEN: dict[Paradigm, tuple[str, ...]] = {
     Paradigm.BASELINE: _HEAD_FIELDS,
     Paradigm.CTL: (
+        "embedding",
         "ansatz",
-        "block",
         "reupload",
         "n_qubits",
         "n_layers",
@@ -108,11 +108,12 @@ class RunSpec:
         batch_size: Training batch size.
         split_id: ID of the data split the run was trained on.
         seed: Random seed of the run.
-        ansatz: Name of the embedding (quantum heads only). The field predates
-            the variational block registry, hence its name.
-        block: Name of the variational block, or `None` for the base paper's
-            block (quantum heads only). `DEFAULT_BLOCK` is stored as `None`, so
-            one circuit has one ID.
+        embedding: Registry name of the embedding (feature map) that loads the
+            features into the circuit (quantum heads only).
+        ansatz: Registry name of the Ansatz, the variational block repeated
+            after the embedding, or `None` for the base paper's block (quantum
+            heads only). `DEFAULT_BLOCK` is stored as `None`, so one circuit
+            has one ID.
         reupload: `True` to repeat the embedding before every layer, or
             `None` to apply it once (quantum heads only). `False` is stored as
             `None`.
@@ -140,8 +141,8 @@ class RunSpec:
     batch_size: int
     split_id: str
     seed: int
+    embedding: str | None = None
     ansatz: str | None = None
-    block: str | None = None
     reupload: bool | None = None
     n_qubits: int | None = None
     n_layers: int | None = None
@@ -156,17 +157,17 @@ class RunSpec:
         """Normalises the paradigm, the defaults, and the float fields, then
         validates the spec.
 
-        The base paper's block and "no re-uploading" are stored as `None`, the
-        circuit every run used before these fields existed, and so is the base
-        paper's classical head; naming them explicitly keeps the existing IDs.
+        The base paper's Ansatz and "no re-uploading" are stored as `None`, and
+        so is the base paper's classical head, so naming a default explicitly
+        gives the same ID as leaving it out.
 
         Raises:
             ValueError: If a field the paradigm needs is `None`, or a field it
                 does not use is set.
         """
         object.__setattr__(self, "paradigm", Paradigm(self.paradigm))
-        if self.block == DEFAULT_BLOCK:
-            object.__setattr__(self, "block", None)
+        if self.ansatz == DEFAULT_BLOCK:
+            object.__setattr__(self, "ansatz", None)
         if self.reupload is False:
             object.__setattr__(self, "reupload", None)
         if self.head == DEFAULT_CLASSICAL_HEAD:
@@ -263,17 +264,17 @@ def label(spec: RunSpec, include_seed: bool = True) -> str:
             legends that cover all seeds of a configuration.
 
     Returns:
-        For example `qiskit_qtl | paper | 6q x 4L | lr 0.0001 | seed 3`.
+        For example `qiskit_qtl | angle | 6q x 4L | lr 0.0001 | seed 3`.
     """
     parts = [spec.paradigm.value]
     if spec.head is not None:
         parts.append(f"head {spec.head}")
     if spec.hidden_features is not None:
         parts.append(f"width {spec.hidden_features}")
+    if spec.embedding is not None:
+        parts.append(spec.embedding)
     if spec.ansatz is not None:
-        parts.append(spec.ansatz)
-    if spec.block is not None:
-        parts.append(f"block {spec.block}")
+        parts.append(f"ansatz {spec.ansatz}")
     if spec.reupload:
         parts.append("reupload")
     if spec.n_qubits is not None:

@@ -1,6 +1,6 @@
 # Stage 1 of the parameter search: the learning rate of the circuit weights.
 #
-# The paper's circuit (angle embedding, paper block, no re-uploading) at
+# The paper's circuit (angle embedding, paper Ansatz, no re-uploading) at
 # 6 qubits and 4 layers, with the classical layers at the paper's rate (1e-4)
 # and the circuit weights at log-spaced rates from 1e-4 to 1e-1. Ranked on
 # validation; 25 search seeds per cell.
@@ -14,8 +14,8 @@ name = "lr_search"
 seeds = [0, 25]
 
 [fixed]
+embedding = "angle"
 ansatz = "paper"
-block = "paper"
 reupload = false
 n_qubits = 6
 n_layers = 4

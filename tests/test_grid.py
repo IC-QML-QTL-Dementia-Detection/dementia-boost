@@ -35,11 +35,11 @@ name = "demo"
 seeds = [0, 3]
 
 [fixed]
-ansatz = "rx"
+embedding = "rx"
 epochs = 5
 
 [[grid]]
-block = ["paper", "hardware_efficient_ring"]
+ansatz = ["paper", "hardware_efficient_ring"]
 reupload = [false, true]
 
 [[grid]]
@@ -98,8 +98,8 @@ class TestLoading:
         "line",
         [
             'head = "tanh_bottleneck"',
-            'ansatz = "no_such_embedding"',
-            'block = "no_such_block"',
+            'embedding = "no_such_embedding"',
+            'ansatz = "no_such_ansatz"',
         ],
     )
     def test_value_the_spec_or_registries_reject_is_refused(
@@ -137,7 +137,7 @@ class TestExpansion:
         assert len(specs) == (2 * 2 + 2 * 3) * 3
         assert len({run_id(spec) for spec in specs}) == len(specs)
         assert len({config_id(spec) for spec in specs}) == len(specs) // 3
-        assert all(spec.ansatz == "rx" and spec.epochs == 5 for spec in specs)
+        assert all(spec.embedding == "rx" and spec.epochs == 5 for spec in specs)
         assert all(spec.backbone_id == run_id(_backbone()) for spec in specs)
 
     def test_order_is_tables_then_cells_then_seeds(self, tmp_path: Path) -> None:
@@ -148,7 +148,7 @@ class TestExpansion:
 
         assert specs == expand(study, _backbone())
         assert [spec.seed for spec in specs[:6]] == [0, 1, 2, 0, 1, 2]
-        first_cells = [(spec.block, spec.reupload) for spec in specs[:12:3]]
+        first_cells = [(spec.ansatz, spec.reupload) for spec in specs[:12:3]]
         assert first_cells == [
             (None, None),
             (None, True),
@@ -237,7 +237,7 @@ class TestOverlap:
 
         second = _study(
             tmp_path,
-            'name = "other"\nseeds = [0, 3]\n[fixed]\nansatz = "rx"\nepochs = 5\n'
+            'name = "other"\nseeds = [0, 3]\n[fixed]\nembedding = "rx"\nepochs = 5\n'
             "[[grid]]\nn_layers = [4, 5]\n",
         )
         second_specs = expand(second, _backbone())
@@ -270,7 +270,7 @@ class TestManifest:
         assert [cell["config_id"] for cell in manifest["cells"]] == [
             config_id(spec) for spec in specs[::3]
         ]
-        assert manifest["cells"][0]["varied"] == {"block": "paper", "reupload": False}
+        assert manifest["cells"][0]["varied"] == {"ansatz": "paper", "reupload": False}
         assert manifest["cells"][-1]["varied"] == {"n_qubits": 8, "n_layers": 4}
 
     def test_same_study_again_is_accepted(self, tmp_path: Path) -> None:

@@ -72,12 +72,12 @@ class TestRows:
         rows = configuration_rows(runs)
 
         assert len(rows) == 3
-        paper = next(r for r in rows if r["config_id"] == config_id(specs[0]))
-        assert paper["paradigm"] == "qiskit_qtl"
-        assert paper["label"] == "qiskit_qtl | paper | 2q x 1L | lr 0.001"
-        assert paper["seeds"] == "3,4"
-        assert paper["n_runs"] == 2
-        assert paper["split_id"] == "5192b1b7c0d3"
+        angle = next(r for r in rows if r["config_id"] == config_id(specs[0]))
+        assert angle["paradigm"] == "qiskit_qtl"
+        assert angle["label"] == "qiskit_qtl | angle | 2q x 1L | lr 0.001"
+        assert angle["seeds"] == "3,4"
+        assert angle["n_runs"] == 2
+        assert angle["split_id"] == "5192b1b7c0d3"
 
     def test_one_row_per_run_with_ids_and_paths(self, populated) -> None:
         """A run row connects the run ID to its seed, configuration, and files."""

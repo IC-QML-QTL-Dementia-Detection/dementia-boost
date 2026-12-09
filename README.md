@@ -160,25 +160,27 @@ uv run scripts/metrics/evaluate_baseline.py        # its validation metrics sele
 uv run scripts/training/train_ctl_multiseed.py     # heads on the backbone selected on validation
 uv run scripts/training/train_qiskit_qtl_multiseed.py
 
-# Qiskit head with another embedding: paper (default), rx, zz_feature_map,
+# Qiskit head with another embedding: angle (default), rx, zz_feature_map,
 # zz_feature_map_linear; --seeds N runs only the first N seeds
-uv run scripts/training/train_qiskit_qtl_multiseed.py --ansatz zz_feature_map
+uv run scripts/training/train_qiskit_qtl_multiseed.py --embedding zz_feature_map
 
-# Qiskit head with another variational block: paper (default),
+# Qiskit head with another Ansatz (variational block): paper (default),
 # hardware_efficient_linear, hardware_efficient_ring, hardware_efficient_full,
 # strongly_entangling, trainable_zz; --reupload repeats the embedding before
 # every layer (data re-uploading)
-uv run scripts/training/train_qiskit_qtl_multiseed.py --block strongly_entangling --reupload
+uv run scripts/training/train_qiskit_qtl_multiseed.py --ansatz strongly_entangling --reupload
 
 # Qiskit head with the circuit weights at their own learning rate (the pre-net
 # and post-net keep 1e-4; one StepLR decays both rates by the same factor)
 uv run scripts/training/train_qiskit_qtl_multiseed.py --quantum_lr 1e-2
 
 # Classical control: the quantum head's classical layers without the circuit
-# (Linear 2304 -> 6, tanh x pi/2, Linear 6 -> 1, no dropout), on seeds 0 to 99;
+# (Linear 2304 -> 6, tanh x pi/2, Linear 6 -> 1, no dropout);
 # --hidden_features N sets the hidden width of either classical head
-uv run scripts/training/train_ctl_multiseed.py --head tanh_bottleneck --seeds 100
+uv run scripts/training/train_ctl_multiseed.py --head tanh_bottleneck
 ```
+
+Every training script runs seeds 0 to 99.
 
 Each training script writes a checkpoint and a per-epoch history (with the full run specification) per seed and skips runs that already finished. Checkpoints and histories are written to a temporary file first and then moved into place, so an interrupted process never leaves a partial checkpoint that would count as finished. Besides the losses, accuracies, learning rate, and duration, every epoch of a history records under `groups`, for each optimizer parameter group (`pre_net`, `circuit`, and `post_net` for the quantum head, `model` for the others), its learning rate, how far its weights have moved from their initial values (root mean square and maximum), and the mean gradient norm over the epoch's steps (`docs/architecture.md`, section 4.1).
 
@@ -196,27 +198,27 @@ uv run scripts/list_runs.py --runs --csv runs.csv
 
 ### 4. Parameter Studies
 
-A parameter study trains many configurations of the Qiskit head, for example a range of circuit learning rates, or every block with and without re-uploading at several qubit and layer counts. It is described by a TOML file under `configs/studies/` and run by `scripts/training/run_study.py`, which trains each run exactly as `train_qiskit_qtl_multiseed.py` does. Qubit and layer counts other than 6 and 4 are set only through study files.
+A parameter study trains many configurations of the Qiskit head, for example a range of circuit learning rates, or every Ansatz with and without re-uploading at several qubit and layer counts. It is described by a TOML file under `configs/studies/` and run by `scripts/training/run_study.py`, which trains each run exactly as `train_qiskit_qtl_multiseed.py` does. Qubit and layer counts other than 6 and 4 are set only through study files.
 
 **How to use it:**
 
 1. **Write the study file.** Keys are fields of the run specification (`docs/architecture.md`, section 2.1.1). `[fixed]` holds the values shared by every cell, each `[[grid]]` table is one factorial (several tables are combined as a union), and fields left out keep the values of the reference configuration (6 qubits, 4 layers, learning rate 1e-4, StepLR 0.75 every 10 epochs, 100 epochs, batch 64). `seeds = [0, 25]` runs seeds 0 to 24 in every cell.
 
    ```toml
-   name = "blocks_6x4"
+   name = "ansatze_6x4"
    seeds = [0, 25]
 
    [fixed]
    quantum_lr = 1e-2
 
    [[grid]]
-   block = ["paper", "hardware_efficient_linear", "strongly_entangling"]
+   ansatz = ["paper", "hardware_efficient_linear", "strongly_entangling"]
    reupload = [false, true]
    ```
 
    `configs/studies/lr_search.toml` is a complete example (seven circuit learning rates).
 
-2. **Check it with a dry run.** Nothing is trained or written; the file is validated (unknown fields, values a quantum head does not accept, unregistered embeddings or blocks, two cells with the same configuration), and the cells, the runs already done, the runs each shard still has to train with a time estimate from finished runs, and the configurations shared with other studies are printed:
+2. **Check it with a dry run.** Nothing is trained or written; the file is validated (unknown fields, values a quantum head does not accept, unregistered embeddings or Ansätze, two cells with the same configuration), and the cells, the runs already done, the runs each shard still has to train with a time estimate from finished runs, and the configurations shared with other studies are printed:
 
    ```bash
    uv run scripts/training/run_study.py configs/studies/lr_search.toml --dry-run --shard 0/8

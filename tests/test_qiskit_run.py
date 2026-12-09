@@ -1,9 +1,9 @@
 """Tests for the training of one Qiskit QTL run from its specification.
 
 Covers the two promises the grid runner depends on: the default spec is the
-reference configuration the existing script trained, so its stored results
-keep their ID, and the head is built from the spec, so every cell of a grid
-over qubits, layers, blocks, and re-uploading trains the circuit it names.
+reference configuration, so the training script and the study runner give it
+the same ID, and the head is built from the spec, so every cell of a grid over
+qubits, layers, Ansätze, and re-uploading trains the circuit it names.
 """
 
 import dataclasses
@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 import torch
 import torch.nn as nn
-from conftest import build_spec
+from conftest import GOLDEN_CONFIG_ID, build_spec
 from torch.utils.data import DataLoader, TensorDataset
 
 from dementia_boost.core.identity import Paradigm, config_id
@@ -42,14 +42,14 @@ def _loader(shuffle: bool) -> DataLoader:
 
 
 def test_default_spec_is_the_reference_configuration() -> None:
-    """The defaults give the configuration the existing script trained on the
-    full dataset (`ed2f03b85c3f` on that backbone and split), so moving them
-    into the library keeps every stored result under its ID."""
+    """The defaults give the reference configuration (`GOLDEN_CONFIG_ID` on its
+    backbone and split), so a changed default cannot silently move the
+    reference runs to another ID."""
     spec = build_qiskit_qtl_spec(seed=3, backbone=build_spec(Paradigm.BASELINE))
     spec = dataclasses.replace(
         spec, backbone_id="9bd3dd1a4c35", split_id="a67d86da5bb4"
     )
-    assert config_id(spec) == "ed2f03b85c3f"
+    assert config_id(spec) == GOLDEN_CONFIG_ID
 
 
 def test_spec_fields_override_the_defaults() -> None:
@@ -75,13 +75,13 @@ def test_every_grid_cell_trains_the_circuit_its_spec_names(
 ) -> None:
     """Each cell trains one epoch and saves a checkpoint whose head loads
     strictly into a head built from the spec, so a run that ignored the
-    spec's qubits, layers, or block (weight counts differ) would fail here."""
+    spec's qubits, layers, or Ansatz (weight counts differ) would fail here."""
     spec = build_qiskit_qtl_spec(
         seed=0,
         backbone=build_spec(Paradigm.BASELINE),
         n_qubits=n_qubits,
         n_layers=n_layers,
-        block=block,
+        ansatz=block,
         reupload=reupload,
         epochs=1,
         batch_size=BATCH_SIZE,

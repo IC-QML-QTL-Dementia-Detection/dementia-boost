@@ -1,7 +1,7 @@
 """Multiseed training script for classical baseline CNN on NIfTI MRI data.
 
 This script trains the baseline LeNet-based Convolutional Neural Network across
-100 random seeds (1 to 100) using raw logits output and BCEWithLogitsLoss on
+100 random seeds (0 to 99) using raw logits output and BCEWithLogitsLoss on
 preprocessed NIfTI axial slices. Training is monitored on the validation cohort
 only; the test cohort is never loaded here. Each run is described by a `RunSpec`
 (which records the split it trained on); its checkpoint, per-epoch history, and
@@ -27,7 +27,7 @@ from dementia_boost.telemetry.logger import setup_logger
 from dementia_boost.training.optimization import build_optimizer, build_scheduler
 from dementia_boost.training.trainer import BaselineTrainer
 
-DEFAULT_EXPERIMENT_SEEDS: range = range(1, 101)
+DEFAULT_EXPERIMENT_SEEDS: range = range(0, 100)
 DEFAULT_EPOCHS_PER_RUN: int = 100
 DEFAULT_BATCH_SIZE: int = 64
 DEFAULT_LEARNING_RATE: float = 1e-4

@@ -13,14 +13,15 @@ import json
 from pathlib import Path
 
 import pytest
+from conftest import GOLDEN_CONFIG_ID
 
 from dementia_boost.core.identity import Paradigm, RunSpec, config_id, label
 from dementia_boost.core.layout import ConfigCollisionError, ResultsLayout
 
 
 def _qtl(**overrides) -> RunSpec:
-    """The Qiskit QTL spec of the full-dataset runs, used as the worked example
-    (6 qubits, 4 layers; `config_id` `ed2f03b85c3f`)."""
+    """The reference Qiskit QTL spec, used as the worked example (6 qubits,
+    4 layers; `config_id` `GOLDEN_CONFIG_ID`)."""
     fields = {
         "paradigm": Paradigm.QISKIT_QTL,
         "lr": 1e-4,
@@ -30,7 +31,7 @@ def _qtl(**overrides) -> RunSpec:
         "batch_size": 64,
         "split_id": "a67d86da5bb4",
         "seed": 3,
-        "ansatz": "paper",
+        "embedding": "angle",
         "n_qubits": 6,
         "n_layers": 4,
         "gradient": "spsa_loss_level",
@@ -55,7 +56,7 @@ class TestPaths:
         """Checkpoint, history, config, metrics, and plots sit under
         `<kind>/<paradigm>/<config_id>/`."""
         spec = _qtl()
-        base = "qiskit_qtl/ed2f03b85c3f"
+        base = f"qiskit_qtl/{GOLDEN_CONFIG_ID}"
         assert layout.checkpoint_path(spec) == str(
             tmp_path / "checkpoints" / base / "seed_3.pt"
         )
@@ -65,13 +66,13 @@ class TestPaths:
         assert layout.config_path(spec) == str(
             tmp_path / "histories" / base / "config.json"
         )
-        assert layout.metrics_path("qiskit_qtl", "ed2f03b85c3f", "val") == str(
+        assert layout.metrics_path("qiskit_qtl", GOLDEN_CONFIG_ID, "val") == str(
             tmp_path / "metrics" / base / "val_results.json"
         )
-        assert layout.metrics_path("qiskit_qtl", "ed2f03b85c3f", "test") == str(
+        assert layout.metrics_path("qiskit_qtl", GOLDEN_CONFIG_ID, "test") == str(
             tmp_path / "metrics" / base / "test_results.json"
         )
-        assert layout.plots_dir("qiskit_qtl", "ed2f03b85c3f") == str(
+        assert layout.plots_dir("qiskit_qtl", GOLDEN_CONFIG_ID) == str(
             tmp_path / "plots" / base
         )
 
@@ -134,7 +135,7 @@ class TestHistoryFiles:
         other_layers = dataclasses.replace(_qtl(), n_layers=3)
         baseline = _qtl(
             paradigm=Paradigm.BASELINE,
-            ansatz=None,
+            embedding=None,
             n_qubits=None,
             n_layers=None,
             gradient=None,

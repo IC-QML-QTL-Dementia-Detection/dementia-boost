@@ -19,14 +19,14 @@ PARADIGM_NAMES: dict[str, str] = {
 }
 
 EMBEDDING_NAMES: dict[str, str] = {
-    "paper": "Angle Embedding",
+    "angle": "Angle Embedding",
     "rx": "RX Embedding",
     "zz_feature_map": "ZZ-Feature Map",
     "zz_feature_map_linear": "ZZ-Feature Map (Linear)",
 }
 
-BLOCK_NAMES: dict[str, str] = {
-    "paper": "Paper Block",
+ANSATZ_NAMES: dict[str, str] = {
+    "paper": "Paper Ansatz",
     "hardware_efficient_linear": "HEA (Linear)",
     "hardware_efficient_ring": "HEA (Ring)",
     "hardware_efficient_full": "HEA (Full)",
@@ -55,9 +55,9 @@ METRIC_NAMES: dict[str, str] = {
 def production_label(spec: Mapping[str, Any]) -> str:
     """Builds the short presentation name of a configuration.
 
-    The variational block, re-uploading, the classical head, and its width are
-    named only when they differ from the default (the base paper's block and
-    head, embedding applied once, the head's own width).
+    The Ansatz, re-uploading, the classical head, and its width are named only
+    when they differ from the default (the base paper's Ansatz and head,
+    embedding applied once, the head's own width).
 
     Args:
         spec: A serialised run specification (`RunSpec.to_dict`), with or
@@ -75,12 +75,12 @@ def production_label(spec: Mapping[str, Any]) -> str:
     hidden_features: int | None = spec.get("hidden_features")
     if hidden_features is not None:
         parts.append(f"{WIDTH_NAME} {hidden_features}")
+    embedding: str | None = spec.get("embedding")
+    if embedding is not None:
+        parts.append(EMBEDDING_NAMES.get(embedding, embedding))
     ansatz: str | None = spec.get("ansatz")
     if ansatz is not None:
-        parts.append(EMBEDDING_NAMES.get(ansatz, ansatz))
-    block: str | None = spec.get("block")
-    if block is not None:
-        parts.append(BLOCK_NAMES.get(block, block))
+        parts.append(ANSATZ_NAMES.get(ansatz, ansatz))
     if spec.get("reupload"):
         parts.append(REUPLOAD_NAME)
     return ", ".join(parts)

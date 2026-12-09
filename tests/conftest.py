@@ -15,6 +15,14 @@ from dementia_boost.data.split_manifest import (
     write_manifest,
 )
 
+GOLDEN_CONFIG_ID = "52a22476ec16"
+"""`config_id` of the reference Qiskit spec: angle embedding, paper Ansatz, 6
+qubits, 4 layers, lr 1e-4, StepLR 10 / 0.75, 100 epochs, batch 64, loss-level
+SPSA with step 0.01, backbone `9bd3dd1a4c35`, split `a67d86da5bb4`."""
+
+GOLDEN_RUN_ID = "7bd268ceea7e"
+"""`run_id` of the same spec at seed 3."""
+
 _SPEC_DEFAULTS: dict[str, Any] = {
     "lr": 1e-3,
     "lr_step_size": 5,
@@ -28,7 +36,7 @@ _HEAD_DEFAULTS: dict[Paradigm, dict[str, Any]] = {
     Paradigm.BASELINE: {},
     Paradigm.CTL: {"backbone_id": "c8375944e970"},
     Paradigm.QISKIT_QTL: {
-        "ansatz": "paper",
+        "embedding": "angle",
         "n_qubits": 2,
         "n_layers": 1,
         "gradient": "spsa",

@@ -3,7 +3,7 @@
 This script selects the pre-trained classical CNN baseline with the best
 validation metrics, extracts and caches the train and validation feature
 representations once, and trains a hybrid Qiskit v2.x Dressed Quantum Network
-(DQN) classification head across multiple random seeds (0 to 100) using
+(DQN) classification head across multiple random seeds (0 to 99) using
 BCEWithLogitsLoss on NIfTI axial slices. The test cohort is never loaded here.
 
 Gradient strategy: exact parameter-shift scales linearly with the number of
@@ -14,16 +14,17 @@ gradient, which evaluates only 2 perturbed states per sample regardless of
 parameter count, at the cost of exact gradient fidelity (stochastic
 approximation instead of analytic parameter-shift). The perturbation signs are
 drawn from a generator seeded with the run seed. This trade-off is necessary
-to keep the full 101-seed, 100-epoch sweep computationally tractable.
+to keep the full 100-seed, 100-epoch sweep computationally tractable.
 
-`--ansatz` picks the embedding in front of the variational block (`paper`, the
-default, `zz_feature_map`, `rx`, or `zz_feature_map_linear`), `--block` picks
-the variational block (`paper`, the base paper's block, by default),
-`--reupload` repeats the embedding before every layer, `--quantum_lr X` trains
-the circuit weights at their own learning rate (the classical layers keep the
-default rate), and `--seeds N` runs only the first N seeds for a quick check.
+`--embedding` picks the embedding in front of the Ansatz (`angle`, the
+default, `rx`, `zz_feature_map`, or `zz_feature_map_linear`), `--ansatz` picks
+the Ansatz, the variational block (`paper`, the base paper's block, by
+default), `--reupload` repeats the embedding before every layer,
+`--quantum_lr X` trains the circuit weights at their own learning rate (the
+classical layers keep the default rate), and `--seeds N` runs only the first N
+seeds for a quick check.
 
-Each run is described by a `RunSpec` (qubits, layers, embedding, block,
+Each run is described by a `RunSpec` (qubits, layers, embedding, Ansatz,
 re-uploading, circuit learning rate, gradient method, SPSA step, and the
 selected baseline as `backbone_id`), built by `build_qiskit_qtl_spec` from the
 reference configuration (6 qubits, 4 layers), and trained by
@@ -63,8 +64,7 @@ from dementia_boost.training.qiskit_run import (
     train_qiskit_qtl_run,
 )
 
-DEFAULT_EXPERIMENT_SEEDS: range = range(0, 101)
-DEFAULT_ANSATZ: str = DEFAULT_EMBEDDING
+DEFAULT_EXPERIMENT_SEEDS: range = range(0, 100)
 DEFAULT_TORCH_DEVICE: str = "cpu"
 
 
@@ -100,24 +100,25 @@ def parse_arguments() -> argparse.Namespace:
     """Parses the command-line options of the sweep.
 
     Returns:
-        The namespace with `ansatz` (the embedding name), `block` (the
-        variational block name), `reupload`, `quantum_lr` (the circuit
-        learning rate, or None to share the classical rate), and `seeds` (how
-        many of the default seeds to run, or None for all).
+        The namespace with `embedding` (the embedding name), `ansatz` (the
+        Ansatz name), `reupload`, `quantum_lr` (the circuit learning rate, or
+        None to share the classical rate), and `seeds` (how many of the
+        default seeds to run, or None for all).
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--ansatz",
+        "--embedding",
         choices=sorted(EMBEDDINGS),
-        default=DEFAULT_ANSATZ,
-        help="Embedding in front of the variational block; part of the "
-        "configuration, so each embedding is its own set of runs.",
+        default=DEFAULT_EMBEDDING,
+        help="Embedding in front of the Ansatz; part of the configuration, so "
+        "each embedding is its own set of runs.",
     )
     parser.add_argument(
-        "--block",
+        "--ansatz",
         choices=sorted(BLOCKS),
         default=DEFAULT_BLOCK,
-        help="Variational block after the embedding; part of the configuration.",
+        help="Ansatz (variational block) after the embedding; part of the "
+        "configuration.",
     )
     parser.add_argument(
         "--reupload",
@@ -192,8 +193,8 @@ def main() -> None:
         f"Selected Baseline Backbone: {label(backbone)} ({baseline_weights_path})"
     )
     logger.info(
-        f"Beginning Qiskit QTL sweep ({arguments.ansatz} embedding, "
-        f"{arguments.block} block, re-uploading {arguments.reupload}, "
+        f"Beginning Qiskit QTL sweep ({arguments.embedding} embedding, "
+        f"{arguments.ansatz} Ansatz, re-uploading {arguments.reupload}, "
         f"{DEFAULT_N_QUBITS} qubits, {DEFAULT_N_LAYERS} layers, circuit learning "
         f"rate {arguments.quantum_lr or DEFAULT_LEARNING_RATE:g}) across "
         f"{len(seeds)} seeds using SPSA gradients..."
@@ -246,8 +247,8 @@ def main() -> None:
         spec = build_qiskit_qtl_spec(
             seed,
             backbone,
+            embedding=arguments.embedding,
             ansatz=arguments.ansatz,
-            block=arguments.block,
             reupload=arguments.reupload,
             quantum_lr=arguments.quantum_lr,
         )

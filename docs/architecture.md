@@ -74,9 +74,9 @@ flowchart TD
 
 A run is not identified by a name, because a name says nothing about its qubits, layers, learning rate, backbone, or split, and two different configurations would collide on disk. Identity is split into three separate things:
 
-- **The specification** (`RunSpec`, a frozen dataclass): the paradigm, the embedding (the field is named `ansatz`), the variational block and re-uploading (section 3.2), the classical head and its width (section 3), qubits and layers, the learning rates, the `StepLR` settings, epochs, batch size, the gradient method, the `backbone_id`, the `split_id`, and the `seed`. Fields that do not apply to a paradigm are `None`, and each paradigm validates that its required fields are set (a baseline has no quantum fields and no backbone, a head needs its backbone). The spec is stored in every training history, so it is the source of truth for what a run was.
+- **The specification** (`RunSpec`, a frozen dataclass): the paradigm, the embedding (`embedding`), the Ansatz, which is the variational block (`ansatz`), and re-uploading (section 3.2), the classical head and its width (section 3), qubits and layers, the learning rates, the `StepLR` settings, epochs, batch size, the gradient method, the `backbone_id`, the `split_id`, and the `seed`. Fields that do not apply to a paradigm are `None`, and each paradigm validates that its required fields are set (a baseline has no quantum fields and no backbone, a head needs its backbone). The spec is stored in every training history, so it is the source of truth for what a run was.
 - **The IDs** (opaque hashes of the spec): `config_id` hashes every field except the seed, so all seeds of one configuration share it; `run_id` hashes every field. Both are the first 12 hex characters of a SHA-256 over the canonical JSON of the spec (sorted keys, `None` fields dropped, so adding a new optional field later does not change existing IDs). The `backbone_id` of a head is the `run_id` of the baseline it was built on, which pins its checkpoint and, through it, its split. `split_id` uses the same hash helper.
-- **The label** (output only): a readable rendering such as `qiskit_qtl | paper | 6q x 4L | lr 0.0001 | seed 3`, for plots and logs. Nothing parses it.
+- **The label** (output only): a readable rendering such as `qiskit_qtl | angle | 6q x 4L | lr 0.0001 | seed 3`, for plots and logs. Nothing parses it.
 
 No code recovers configuration from a file name. The trainer refuses a spec that disagrees with its optimizer's learning rate, its loader's batch size, or its `StepLR` settings, so an ID never names a configuration that did not run. Details that do not define a run (devices, evaluation cadence) are stored as non-hashed extras in the history.
 
@@ -203,7 +203,7 @@ flowchart TD
         SCALE["Angle Scaling: tanh(x) * (pi / 2)"]
 
         subgraph VQC ["Variational Quantum Circuit"]
-            ENC["Embedding (section 3.2)<br/>default paper: H, then RZ(inputs) on all qubits"]
+            ENC["Embedding (section 3.2)<br/>default angle: H, then RZ(inputs) on all qubits"]
             subgraph Repetitions ["Variational block, layers 1 to n_layers (default: 4)"]
                 RZ1["RZ(theta)"]
                 CNOT["CNOT ring: i -> (i+1) mod n"]
@@ -236,10 +236,10 @@ flowchart TD
 2. **Pre-Net Dimensionality Reduction & Angle Mapping**, with $n$ = `n_qubits`:
    $$\tilde{z} = \tanh(W_{\text{pre}} z_{\text{raw}} + b_{\text{pre}}) \cdot \frac{\pi}{2} \in \left[-\frac{\pi}{2}, \frac{\pi}{2}\right]^{n}$$
 
-3. **Embedding**: the scaled features are loaded into a state $|\psi_e(\tilde{z})\rangle$ by the embedding $e$ (section 3.2). The default, `paper`, is the angle embedding:
-   $$|\psi_{\text{paper}}(\tilde{z})\rangle = \bigotimes_{i=1}^{n} R_z(\tilde{z}_i)\, H\, |0\rangle = \bigotimes_{i=1}^{n} \tfrac{1}{\sqrt{2}}\left(e^{-i\tilde{z}_i/2}|0\rangle + e^{i\tilde{z}_i/2}|1\rangle\right)$$
+3. **Embedding**: the scaled features are loaded into a state $|\psi_e(\tilde{z})\rangle$ by the embedding $e$ (section 3.2). The default is the angle embedding, `angle`:
+   $$|\psi_{\text{angle}}(\tilde{z})\rangle = \bigotimes_{i=1}^{n} R_z(\tilde{z}_i)\, H\, |0\rangle = \bigotimes_{i=1}^{n} \tfrac{1}{\sqrt{2}}\left(e^{-i\tilde{z}_i/2}|0\rangle + e^{i\tilde{z}_i/2}|1\rangle\right)$$
 
-4. **Variational block**, the same for every embedding. Layer $l = 1, \dots, L$ has weights $\theta_{l,i}, \gamma_{l,i}, \beta_{l,i}$ (the three vectors of the flat weight, in that order):
+4. **Ansatz (variational block)**, the base paper's, `paper`; the same for every embedding. Layer $l = 1, \dots, L$ has weights $\theta_{l,i}, \gamma_{l,i}, \beta_{l,i}$ (the three vectors of the flat weight, in that order):
    $$V_l = \Big[\prod_{i=0}^{n-1} \mathrm{CRY}_{(i+1) \bmod n \to i}(\beta_{l,i})\Big] \Big[\bigotimes_{i} R_z(\gamma_{l,i})\Big] \Big[\prod_{i=0}^{n-1} \mathrm{CNOT}_{i \to (i+1) \bmod n}\Big] \Big[\bigotimes_{i} R_z(\theta_{l,i})\Big], \qquad |\phi_{\theta}(\tilde{z})\rangle = V_L \cdots V_1\, |\psi_e(\tilde{z})\rangle$$
    Each product over $i$ is applied in increasing $i$ (the CNOT and CRY rings do not commute), and $\mathrm{CRY}_{c \to t}(\beta)$ rotates qubit $t$ about $y$ by $\beta$ when qubit $c$ is $|1\rangle$. There are $3Ln$ weights (72 at $n = 6$, $L = 4$), initialised uniformly in $[-\pi, \pi]$.
 
@@ -254,9 +254,9 @@ flowchart TD
 
 ### 3.2 Embeddings (Feature Maps)
 
-The embedding is the `ansatz` field of the run specification, so each embedding is its own configuration with its own `config_id`; `paper` is the default and the name inside every existing configuration ID. Section 3.3 shows how the embeddings are executed.
+The embedding is the `embedding` field of the run specification, so each embedding is its own configuration with its own `config_id`; `angle` is the default. Section 3.3 shows how the embeddings are executed.
 
-- **`paper` (angle embedding, formula in 3.1).** Each qubit sits on the equator of the Bloch sphere at azimuth $\tilde{z}_i$. A product state, so the embedding creates no correlation between features. $n$ angles.
+- **`angle` (angle embedding, formula in 3.1).** Each qubit sits on the equator of the Bloch sphere at azimuth $\tilde{z}_i$. A product state, so the embedding creates no correlation between features. $n$ angles.
 
 - **`rx`.** Every qubit is rotated about $x$ from $|0\rangle$, with no Hadamard:
   $$|\psi_{\text{rx}}(\tilde{z})\rangle = \bigotimes_{i=1}^{n} R_x(\tilde{z}_i)\, |0\rangle = \bigotimes_{i=1}^{n} \left(\cos\tfrac{\tilde{z}_i}{2}|0\rangle - i \sin\tfrac{\tilde{z}_i}{2}|1\rangle\right)$$
@@ -268,16 +268,16 @@ The embedding is the `ansatz` field of the run specification, so each embedding 
 
 - **`zz_feature_map_linear`.** The same map with $E = \{(i, i+1)\}$, nearest neighbours only: 5 pairs and $n + (n-1) = 11$ angles at $n = 6$.
 
-**Variational blocks and data re-uploading.** The variational block after the embedding is chosen the same way, by the `block` field of the run specification, from the registry in `qiskit_blocks.py`. One layer $V_l$ of each block, with every weight drawn uniformly in $[-\pi, \pi]$ at initialisation:
+**Ansätze (variational blocks) and data re-uploading.** The Ansatz after the embedding is chosen the same way, by the `ansatz` field of the run specification, from the registry of variational blocks in `qiskit_blocks.py` (the code calls each entry a block). One layer $V_l$ of each block, with every weight drawn uniformly in $[-\pi, \pi]$ at initialisation:
 
-- **`paper`** (the default): the block of section 3.1, $3n$ weights per layer.
+- **`paper`** (the default, the base paper's Ansatz): the block of section 3.1, $3n$ weights per layer.
 - **`hardware_efficient_linear`, `hardware_efficient_ring`, `hardware_efficient_full`**: $V_l = \big[\prod_{(i,j) \in E} \mathrm{CNOT}_{i \to j}\big] \bigotimes_i R_z(\phi_{l,i})\, R_y(\theta_{l,i})$, with $E$ the pairs $(i, i+1)$ (linear, $n-1$ CNOTs), those plus $(n-1, 0)$ (ring, $n$ CNOTs), or every $i < j$ (full, $n(n-1)/2$ CNOTs). $2n$ weights per layer.
 - **`strongly_entangling`** (Schuld et al., 2020; PennyLane's `StronglyEntanglingLayers`): $V_l = \big[\prod_i \mathrm{CNOT}_{i \to (i + r_l) \bmod n}\big] \bigotimes_i R_z(\omega_{l,i})\, R_y(\theta_{l,i})\, R_z(\phi_{l,i})$ with range $r_l = (l \bmod (n-1)) + 1$. $3n$ weights per layer, the same count as `paper`.
 - **`trainable_zz`**: $V_l = \bigotimes_i R_x(\alpha_{l,i}) \prod_{i=0}^{n-2} R_{zz}(w_{l,i})_{i,i+1}$, the coupling of the ZZ feature map with trained instead of input-dependent angles, followed by $R_x$ rotations that mix the basis states the couplings only give phases to. $2n - 1$ weights per layer.
 
 Data re-uploading (the `reupload` field) applies the whole embedding again before every layer instead of once:
 $$|\psi(\tilde{z})\rangle = V_L\, S(\tilde{z})\, \cdots\, V_2\, S(\tilde{z})\, V_1\, S(\tilde{z})\, |0\rangle^{\otimes n},$$
-where $S$ is the embedding (with `paper`, the Hadamard layer is repeated too) and $V_l$ a layer of the block. The same input angles are reused, so the number of inputs and of circuit weights does not change. With a single upload each feature enters through one rotation, so $\langle Z_i\rangle$ is a trigonometric polynomial of degree 1 in each $\tilde{z}_j$; $L$ uploads allow degree $L$ (for `paper` and `rx`). The default values, the `paper` block and no re-uploading, are stored as `None` in the specification, so every configuration that existed before these fields keeps its `config_id`.
+where $S$ is the embedding (with `angle`, the Hadamard layer is repeated too) and $V_l$ a layer of the block. The same input angles are reused, so the number of inputs and of circuit weights does not change. With a single upload each feature enters through one rotation, so $\langle Z_i\rangle$ is a trigonometric polynomial of degree 1 in each $\tilde{z}_j$; $L$ uploads allow degree $L$ (for `angle` and `rx`). The default values, the `paper` Ansatz and no re-uploading, are stored as `None` in the specification, so naming them gives the same `config_id` as leaving them out.
 
 ### 3.3 Qiskit Execution Path
 
@@ -300,7 +300,7 @@ flowchart LR
 - **`qiskit_runner.py`**: `QiskitExpectationRunner` owns only "circuit, observables, parameter batch in, expectation values out". Each call is one broadcast PUB with parameters shaped `(N, 1, P)` and observables shaped `(1, n_qubits)`, so every state is evolved once and all expectation values are read from it. `resolve_qiskit_estimator` returns an injected estimator or, by default, Aer's `EstimatorV2` on the state-vector method with no noise model attached. `StatevectorEstimator` is the slower reference implementation and is injected explicitly where a reference is wanted, such as unit tests. Controlled rotations (`cry`, `crz`, `cp`) are decomposed once at construction, because qiskit-aer 0.17.2 evaluates them wrongly when their angle is bound at run time.
 - **`qiskit_layer.py`**: `QiskitQuantumLayer` holds the flat weight vector, in the order of the block's weight vectors (`[theta, gamma, beta]` for `paper`), and a custom `torch.autograd.Function`. The backward pass is a loss-level SPSA estimate: one Rademacher direction per sample is shared by all outputs by folding the upstream gradient into the finite difference, which costs one PUB of `2 * Batch` states. The directions come from a generator seeded with the run seed, so a seed reproduces its gradient noise. Exact parameter-shift is avoided because it needs 204 shifted circuits per sample at the default 6-qubit, 4-layer depth.
 - **`qiskit_heads.py` & `builder.py`**: Accept an optional `estimator` (and, on the head, `spsa_epsilon` and `seed`), so the backend is configuration rather than code.
-- **`training/qiskit_run.py`**: `build_qiskit_qtl_spec(seed, backbone, **fields)` builds the reference configuration (6 qubits, 4 layers, the base paper's hyperparameters, loss-level SPSA) with any field replaced by name, and `train_qiskit_qtl_run(spec, ...)` seeds the run, builds the head from the spec (qubits, layers, embedding, block, re-uploading, SPSA step), trains it, and saves the full classifier. The training script and the study runner (section 4.2) both train through it. `resolve_qiskit_estimator(max_threads=N)` limits the default Aer estimator to N threads (`max_parallel_threads`).
+- **`training/qiskit_run.py`**: `build_qiskit_qtl_spec(seed, backbone, **fields)` builds the reference configuration (6 qubits, 4 layers, the base paper's hyperparameters, loss-level SPSA) with any field replaced by name, and `train_qiskit_qtl_run(spec, ...)` seeds the run, builds the head from the spec (qubits, layers, embedding, Ansatz, re-uploading, SPSA step), trains it, and saves the full classifier. The training script and the study runner (section 4.2) both train through it. `resolve_qiskit_estimator(max_threads=N)` limits the default Aer estimator to N threads (`max_parallel_threads`).
 - **`train_qiskit_qtl_multiseed.py`**: The reference sweep at 6 qubits and 4 layers; takes `--quantum_lr` for the circuit weights (section 4.1). Records the gradient method and SPSA step in each run's spec (they change the maths, so they are part of the configuration ID) and the estimator class as a non-hashed extra in the history.
 
 ### 3.4 Trainability Diagnostic (`src/dementia_boost/analysis/`)
@@ -312,7 +312,7 @@ flowchart LR
 - the weight-gradient scale, the root mean square of $\partial C / \partial w_k$, and its variance across random initialisations, averaged over the weights, the usual barren-plateau measure when plotted against the qubit count;
 - the number of input angles and weights, whose sum is the dimension that SPSA perturbs.
 
-Derivatives are central differences (step $10^{-4}$) on the exact simulation, every shifted circuit in one batched estimator call; CRY has no two-term parameter-shift rule, so one method serves every block. `scripts/analysis/trainability.py` runs every block with the `paper` embedding, with and without re-uploading, and every embedding with the `paper` block, at 4, 6, 8, and 10 qubits, and writes `data/results/diagnostics/trainability.json`.
+Derivatives are central differences (step $10^{-4}$) on the exact simulation, every shifted circuit in one batched estimator call; CRY has no two-term parameter-shift rule, so one method serves every block. `scripts/analysis/trainability.py` runs every block with the `angle` embedding, with and without re-uploading, and every embedding with the `paper` block, at 4, 6, 8, and 10 qubits, and writes `data/results/diagnostics/trainability.json`.
 
 ---
 
@@ -347,11 +347,11 @@ sequenceDiagram
     Cache-->>Cache: Keep the features in memory
 
     Note over CTL,QTL: Step 4: Train the Heads on the Cached Features
-    Cache->>CTL: Stream in-memory feature batches (Seeds 0..100)
+    Cache->>CTL: Stream in-memory feature batches (Seeds 0..99)
     CTL->>CTL: Initialize Dense Head (Glorot Uniform) & Train directly on embeddings
     CTL-->>Base: Assemble full DementiaClassifier and save checkpoint
 
-    Cache->>QTL: Stream in-memory feature batches (Seeds 0..100)
+    Cache->>QTL: Stream in-memory feature batches (Seeds 0..99)
     QTL->>QTL: Optimize Dressed Quantum Network (Pre-Net + VQC + Post-Net)
     QTL-->>Base: Assemble full DementiaClassifier and save checkpoint
 
@@ -396,7 +396,7 @@ n_qubits = 6
 quantum_lr = [1e-4, 1e-3, 1e-2]
 ```
 
-- **Validation before training.** `load_study` checks the structure: only `name`, `seeds`, `[fixed]`, and `[[grid]]` at the top; a name usable as a file name; keys that are `RunSpec` fields other than `paradigm`, `seed`, `split_id`, and `backbone_id`, which come from the seed range and the selected backbone; non-empty axes; no field both fixed and varied. `expand` checks the values: each cell must be a valid Qiskit QTL spec, name a registered embedding and block, and differ in configuration from every other cell. Every error is a `StudyError` raised before any run trains.
+- **Validation before training.** `load_study` checks the structure: only `name`, `seeds`, `[fixed]`, and `[[grid]]` at the top; a name usable as a file name; keys that are `RunSpec` fields other than `paradigm`, `seed`, `split_id`, and `backbone_id`, which come from the seed range and the selected backbone; non-empty axes; no field both fixed and varied. `expand` checks the values: each cell must be a valid Qiskit QTL spec, name a registered embedding and Ansatz, and differ in configuration from every other cell. Every error is a `StudyError` raised before any run trains.
 - **Runs.** A cell is one combination of the values of a `[[grid]]` table (a study without tables is one cell). `expand` builds each run with `build_qiskit_qtl_spec`, so unset fields keep the reference values, in a fixed order: tables in file order, cells in factorial order (the last key varies fastest), seeds ascending. Every process therefore computes the same list. Seeds 0 to 24 of a cell have the same `run_id`s as seeds 0 to 24 of a later sweep of that cell with more seeds, so a confirmation sweep reuses the search runs.
 - **Shards.** `shard(specs, i, k)` gives process i every k-th run of the list (`specs[i::k]`), so the k shards are disjoint, together hold every run, and each gets a share of every cell, which balances the time when cells differ in cost (for example 10 qubits against 4). A static assignment was chosen over processes claiming runs through lock files, because processes are expected to be killed (server restarts): a shard restarted with the same `i/k` skips its finished runs through `is_done` (`run_pending`), and there are no stale locks to clean up. The cost is that all shards running at the same time must use the same k, and a slow shard is not helped by the others. Restarting later with another k is correct, since finished runs are skipped either way.
 - **Processes.** Each process sets one thread for PyTorch and for Aer by default (`--threads`), so k processes run on k cores without oversubscription, extracts the backbone features once, and builds the loaders per run at the run's batch size. Log files are named after the study and the shard.

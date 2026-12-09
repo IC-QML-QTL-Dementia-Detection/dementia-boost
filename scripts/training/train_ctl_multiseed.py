@@ -3,7 +3,7 @@
 This script reads the baseline validation results, selects the baseline run with
 the best validation metrics, extracts and caches the train and validation feature
 representations once, and trains newly initialized classical dense heads across
-multiple random seeds (0 to 100) using BCEWithLogitsLoss. The test cohort is
+multiple random seeds (0 to 99) using BCEWithLogitsLoss. The test cohort is
 never loaded here. Each run is described by a `RunSpec` that records the
 selected baseline as its `backbone_id`; checkpoints, per-epoch histories, and
 configuration are written where `ResultsLayout` puts them, and a run whose
@@ -49,7 +49,7 @@ from dementia_boost.telemetry.selection import select_backbone
 from dementia_boost.training.optimization import build_optimizer, build_scheduler
 from dementia_boost.training.trainer import BaselineTrainer
 
-DEFAULT_EXPERIMENT_SEEDS: range = range(0, 101)
+DEFAULT_EXPERIMENT_SEEDS: range = range(0, 100)
 DEFAULT_EPOCHS_PER_RUN: int = 100
 DEFAULT_BATCH_SIZE: int = 64
 DEFAULT_LEARNING_RATE: float = 1e-4

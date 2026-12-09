@@ -2,8 +2,8 @@
 
 The Qiskit training script and the study runner both train through
 `train_qiskit_qtl_run`, so a run trains the same way whichever entry point
-started it. The head is built from the spec (qubits, layers, embedding, block,
-re-uploading, SPSA step, seed), and `build_qiskit_qtl_spec` gives the
+started it. The head is built from the spec (qubits, layers, embedding,
+Ansatz, re-uploading, SPSA step, seed), and `build_qiskit_qtl_spec` gives the
 reference configuration of the base paper (6 qubits, 4 layers, Adam 1e-4,
 StepLR 0.75 every 10 epochs, batch 64, 100 epochs, loss-level SPSA) with any
 field replaced by name.
@@ -68,8 +68,8 @@ def build_qiskit_qtl_spec(seed: int, backbone: RunSpec, **fields: Any) -> RunSpe
     """
     reference = RunSpec(
         paradigm=Paradigm.QISKIT_QTL,
-        ansatz=DEFAULT_EMBEDDING,
-        block=DEFAULT_BLOCK,
+        embedding=DEFAULT_EMBEDDING,
+        ansatz=DEFAULT_BLOCK,
         reupload=False,
         n_qubits=DEFAULT_N_QUBITS,
         n_layers=DEFAULT_N_LAYERS,
@@ -143,8 +143,8 @@ def train_qiskit_qtl_run(
         spsa_epsilon=spec.spsa_epsilon,
         seed=spec.seed,
         estimator=estimator,
-        embedding=spec.ansatz or DEFAULT_EMBEDDING,
-        block=spec.block or DEFAULT_BLOCK,
+        embedding=spec.embedding or DEFAULT_EMBEDDING,
+        block=spec.ansatz or DEFAULT_BLOCK,
         reupload=bool(spec.reupload),
     ).to(device)
     head.apply(QiskitQuantumClassifierHead.apply_glorot_init)

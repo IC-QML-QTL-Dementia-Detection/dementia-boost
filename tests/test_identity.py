@@ -13,6 +13,7 @@ import json
 import re
 
 import pytest
+from conftest import GOLDEN_CONFIG_ID, GOLDEN_RUN_ID
 
 from dementia_boost.core.identity import (
     ID_LENGTH,
@@ -63,7 +64,7 @@ def _qtl(**overrides) -> RunSpec:
     return _baseline(
         **{
             "paradigm": Paradigm.QISKIT_QTL,
-            "ansatz": "paper",
+            "embedding": "angle",
             "n_qubits": 6,
             "n_layers": 4,
             "gradient": "spsa",
@@ -110,20 +111,21 @@ class TestIdentity:
     """Validates `config_id` and `run_id`."""
 
     def test_golden_values(self) -> None:
-        """Fixed spec, fixed IDs: guards the canonical serialisation. The spec
-        is the Qiskit head with the paper's circuit as trained on the full
-        dataset, and the IDs are the ones its stored results carry, so a
-        change here would orphan existing results."""
+        """Fixed spec, fixed IDs: guards the canonical serialisation, so results
+        stored under these IDs are not orphaned by an accidental change. The
+        spec is the Qiskit head with the paper's circuit and the reference
+        hyperparameters."""
         spec = _qtl(
             gradient="spsa_loss_level",
             spsa_epsilon=0.01,
             backbone_id="9bd3dd1a4c35",
             split_id="a67d86da5bb4",
         )
-        assert config_id(spec) == "ed2f03b85c3f"
-        assert run_id(spec) == "4682f2231a0c"
+        assert config_id(spec) == GOLDEN_CONFIG_ID
+        assert run_id(spec) == GOLDEN_RUN_ID
 
     _CHANGES = {
+        "embedding": "other",
         "ansatz": "other",
         "n_qubits": 8,
         "n_layers": 3,
@@ -167,38 +169,39 @@ class TestIdentity:
         assert config_id(_qtl()) != config_id(_qtl(quantum_lr=1e-4))
 
 
-class TestVariationalBlockAndReupload:
-    """Validates the block and re-uploading fields of the quantum head."""
+class TestAnsatzAndReupload:
+    """Validates the Ansatz and re-uploading fields of the quantum head."""
 
-    def test_defaults_are_stored_as_none_and_keep_existing_ids(self) -> None:
-        """Naming the paper's block or turning re-uploading off describes the
-        circuit every existing run used, so it must give the same IDs."""
-        explicit = _qtl(block="paper", reupload=False)
-        assert explicit.block is None
+    def test_defaults_are_stored_as_none(self) -> None:
+        """Naming the paper's Ansatz or turning re-uploading off gives the same
+        IDs as leaving them out, so one circuit has one ID."""
+        explicit = _qtl(ansatz="paper", reupload=False)
+        assert explicit.ansatz is None
         assert explicit.reupload is None
         assert config_id(explicit) == config_id(_qtl())
         assert run_id(explicit) == run_id(_qtl())
 
-    @pytest.mark.parametrize("overrides", [{"block": "other"}, {"reupload": True}])
-    def test_another_block_or_reuploading_is_another_configuration(
+    @pytest.mark.parametrize("overrides", [{"ansatz": "other"}, {"reupload": True}])
+    def test_another_ansatz_or_reuploading_is_another_configuration(
         self, overrides: dict
     ) -> None:
-        """A different block, or re-uploading, gives a new `config_id`."""
+        """A different Ansatz, or re-uploading, gives a new `config_id`."""
         assert config_id(_qtl(**overrides)) != config_id(_qtl())
 
-    @pytest.mark.parametrize("overrides", [{"block": "other"}, {"reupload": True}])
+    @pytest.mark.parametrize("overrides", [{"ansatz": "other"}, {"reupload": True}])
     @pytest.mark.parametrize("make", [_baseline, _ctl])
     def test_classical_paradigms_reject_them(self, make, overrides: dict) -> None:
-        """Blocks and re-uploading belong to the quantum head only."""
+        """The Ansatz and re-uploading belong to the quantum head only."""
         with pytest.raises(ValueError, match="must not set"):
             make(**overrides)
 
-    def test_label_names_a_non_default_block_and_reuploading(self) -> None:
-        """The label shows the block and re-uploading only when they are set."""
-        assert label(_qtl(block="other", reupload=True)) == (
-            "qiskit_qtl | paper | block other | reupload | 6q x 4L | lr 0.0001 | seed 3"
+    def test_label_names_a_non_default_ansatz_and_reuploading(self) -> None:
+        """The label shows the Ansatz and re-uploading only when they are set."""
+        assert label(_qtl(ansatz="other", reupload=True)) == (
+            "qiskit_qtl | angle | ansatz other | reupload | 6q x 4L | lr 0.0001 "
+            "| seed 3"
         )
-        assert "block" not in label(_qtl())
+        assert "ansatz" not in label(_qtl())
 
 
 class TestClassicalHead:
@@ -291,7 +294,7 @@ class TestValidation:
         [
             {"n_qubits": 6},
             {"n_layers": 4},
-            {"ansatz": "paper"},
+            {"embedding": "angle"},
             {"quantum_lr": 1e-2},
             {"gradient": "spsa"},
             {"backbone_id": _BACKBONE_ID},
@@ -307,7 +310,7 @@ class TestValidation:
         with pytest.raises(ValueError, match="backbone_id"):
             _ctl(backbone_id=None)
 
-    @pytest.mark.parametrize("overrides", [{"n_qubits": 6}, {"ansatz": "paper"}])
+    @pytest.mark.parametrize("overrides", [{"n_qubits": 6}, {"embedding": "angle"}])
     def test_ctl_rejects_quantum_fields(self, overrides: dict) -> None:
         """A classical head has no quantum fields."""
         with pytest.raises(ValueError, match="ctl"):
@@ -315,11 +318,18 @@ class TestValidation:
 
     @pytest.mark.parametrize(
         "field",
-        ["ansatz", "n_qubits", "n_layers", "gradient", "spsa_epsilon", "backbone_id"],
+        [
+            "embedding",
+            "n_qubits",
+            "n_layers",
+            "gradient",
+            "spsa_epsilon",
+            "backbone_id",
+        ],
     )
     def test_qtl_requires_its_fields(self, field: str) -> None:
-        """A quantum head needs ansatz, qubits, layers, gradient, SPSA step,
-        and backbone."""
+        """A quantum head needs its embedding, qubits, layers, gradient, SPSA
+        step, and backbone."""
         with pytest.raises(ValueError, match=field):
             _qtl(**{field: None})
 
@@ -332,14 +342,15 @@ class TestLabel:
     """Validates the human-readable label."""
 
     def test_qtl_label(self) -> None:
-        """The label names the paradigm, ansatz, size, learning rate, and seed."""
-        assert label(_qtl()) == "qiskit_qtl | paper | 6q x 4L | lr 0.0001 | seed 3"
+        """The label names the paradigm, embedding, size, learning rate, and
+        seed."""
+        assert label(_qtl()) == "qiskit_qtl | angle | 6q x 4L | lr 0.0001 | seed 3"
 
     def test_label_without_seed_for_config_legends(self) -> None:
         """A config-level label leaves the seed out."""
         assert (
             label(_qtl(), include_seed=False)
-            == "qiskit_qtl | paper | 6q x 4L | lr 0.0001"
+            == "qiskit_qtl | angle | 6q x 4L | lr 0.0001"
         )
 
     def test_quantum_lr_appears_when_set(self) -> None:
