@@ -7,10 +7,12 @@ word capitalised. Edit the tables to rename; a name that is not in a table is
 shown as it is.
 """
 
+from collections import Counter
 from collections.abc import Mapping
 from typing import Any
 
 from dementia_boost.core.identity import Paradigm
+from dementia_boost.telemetry.catalog import compact_label, varying_fields
 
 PARADIGM_NAMES: dict[str, str] = {
     Paradigm.BASELINE: "Baseline",
@@ -42,6 +44,11 @@ CLASSICAL_HEAD_NAMES: dict[str, str] = {
 }
 
 WIDTH_NAME: str = "Width"
+
+_NAMED_FIELDS: frozenset[str] = frozenset(
+    {"paradigm", "head", "hidden_features", "embedding", "ansatz", "reupload"}
+)
+"""Fields `production_label` names, so they never need disambiguation."""
 
 METRIC_NAMES: dict[str, str] = {
     "accuracy": "Accuracy",
@@ -92,8 +99,11 @@ def production_labels(
     """Maps configuration IDs to presentation names, keeping them unique.
 
     Two configurations that differ only in a hyperparameter the short name does
-    not show would get the same name; their `config_id` is then appended to
-    each, so a legend never merges two configurations.
+    not show (qubits, layers, learning rates) would get the same name; each
+    such name is followed by the fields that differ within its group, for
+    example `QTL (Qiskit), Angle Embedding (qlr 0.01)`, so a legend never
+    merges two configurations. The `config_id` is appended only if the names
+    still coincide.
 
     Args:
         configurations: Mapping of `config_id` to its serialised spec.
@@ -102,7 +112,22 @@ def production_labels(
         Mapping of `config_id` to its presentation name.
     """
     names = {config: production_label(spec) for config, spec in configurations.items()}
-    counts = {name: list(names.values()).count(name) for name in names.values()}
+    groups: dict[str, list[str]] = {}
+    for config, name in names.items():
+        groups.setdefault(name, []).append(config)
+    for name, members in groups.items():
+        if len(members) == 1:
+            continue
+        hidden = [
+            field
+            for field in varying_fields([configurations[c] for c in members])
+            if field not in _NAMED_FIELDS
+        ]
+        if not hidden:
+            continue
+        for config in members:
+            names[config] = f"{name} ({compact_label(configurations[config], hidden)})"
+    counts = Counter(names.values())
     return {
         config: name if counts[name] == 1 else f"{name} [{config}]"
         for config, name in names.items()

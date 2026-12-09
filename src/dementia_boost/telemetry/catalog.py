@@ -11,6 +11,9 @@ does not need a long list of hash IDs.
   parameter study lists in its manifest.
 - `ConfigurationFilter` combines a paradigm, a study, and field conditions and
   says whether a configuration passes.
+- `varying_fields` and `compact_labels` name the configurations of a selection
+  by only the fields that differ among them, so a legend or a table row says
+  what changes and nothing else.
 
 A condition on a field a paradigm cannot set (for example `ansatz` for the
 baseline and CTL) leaves that paradigm's configurations unfiltered, so the
@@ -22,6 +25,7 @@ import dataclasses
 import json
 import os
 import types
+from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any, Union, get_args, get_origin
 
@@ -29,14 +33,19 @@ from dementia_boost.core.identity import (
     RUN_ONLY_FIELDS,
     Paradigm,
     RunSpec,
+    field_token,
     normalize_field,
     uses_field,
 )
 from dementia_boost.core.layout import ResultsLayout
 
-FILTER_FIELDS: frozenset[str] = frozenset(
-    field.name for field in dataclasses.fields(RunSpec)
-) - frozenset(RUN_ONLY_FIELDS)
+_CONFIGURATION_FIELDS: tuple[str, ...] = tuple(
+    field.name
+    for field in dataclasses.fields(RunSpec)
+    if field.name not in RUN_ONLY_FIELDS
+)
+
+FILTER_FIELDS: frozenset[str] = frozenset(_CONFIGURATION_FIELDS)
 """Fields a filter can test: every field that defines a configuration."""
 
 NONE_VALUE = "none"
@@ -210,6 +219,85 @@ class ConfigurationFilter:
             for name, values in self.where.items()
             if uses_field(paradigm, name)
         )
+
+
+def varying_fields(specs: Collection[Mapping[str, Any]]) -> list[str]:
+    """Lists the fields whose value differs within a selection.
+
+    A field is compared only among the configurations whose paradigm can set
+    it, so the baseline's missing embedding does not make the embedding vary
+    when every quantum configuration has the same one.
+
+    Args:
+        specs: Serialised specs of the selected configurations.
+
+    Returns:
+        The varying fields, in `RunSpec` field order.
+    """
+    varying = []
+    for name in _CONFIGURATION_FIELDS:
+        values = {
+            normalize_field(name, spec.get(name))
+            for spec in specs
+            if uses_field(spec["paradigm"], name)
+        }
+        if len(values) > 1:
+            varying.append(name)
+    return varying
+
+
+def compact_label(spec: Mapping[str, Any], fields: Sequence[str]) -> str:
+    """Names a configuration by the given fields only.
+
+    Fields the configuration's paradigm cannot set are left out, a default is
+    named explicitly (`ansatz paper`), and qubits and layers are written
+    together when both are given.
+
+    Args:
+        spec: A serialised spec.
+        fields: The fields to name, usually `varying_fields` of a selection.
+
+    Returns:
+        For example `ansatz trainable_zz | reupload | 6q x 4L`, or the
+        paradigm name when no field is left to name.
+    """
+    paradigm = spec["paradigm"]
+    shown = [name for name in fields if uses_field(paradigm, name)]
+    together = "n_qubits" in shown and "n_layers" in shown
+    tokens = []
+    for name in shown:
+        if together and name == "n_layers":
+            continue
+        token = field_token(name, normalize_field(name, spec.get(name)))
+        if together and name == "n_qubits":
+            token += f" x {field_token('n_layers', spec.get('n_layers'))}"
+        tokens.append(token)
+    return " | ".join(tokens) or field_token("paradigm", paradigm)
+
+
+def compact_labels(configurations: Mapping[str, Mapping[str, Any]]) -> dict[str, str]:
+    """Names each configuration of a selection by the fields that vary in it.
+
+    Configurations with different IDs always differ in a field, so their
+    labels differ, unless two values print alike (for example rates that
+    differ beyond the printed digits); the `config_id` is then appended.
+
+    Args:
+        configurations: Mapping of `config_id` to its serialised spec.
+
+    Returns:
+        Mapping of `config_id` to its label.
+    """
+    fields = varying_fields(list(configurations.values()))
+    names = {
+        configuration: compact_label(spec, fields)
+        for configuration, spec in configurations.items()
+    }
+    counts = Counter(names.values())
+    return {
+        configuration: name if counts[name] == 1 else f"{name} [{configuration}]"
+        for configuration, name in names.items()
+    }
 
 
 def build_filter(

@@ -68,3 +68,14 @@ def test_configurations_differing_in_reuploading_get_distinct_names() -> None:
     names = production_labels({"a": _spec(), "b": _spec(reupload=True)})
     assert names["a"] != names["b"]
     assert "[" not in names["a"] + names["b"]
+
+
+def test_names_the_short_name_hides_are_told_apart_by_the_varying_field() -> None:
+    """Two circuit learning rates get the rate, not the configuration ID."""
+    names = production_labels(
+        {"a": _spec(quantum_lr=None), "b": _spec(quantum_lr=0.01)}
+    )
+    assert names == {
+        "a": "QTL (Qiskit), Angle Embedding (qlr = lr)",
+        "b": "QTL (Qiskit), Angle Embedding (qlr 0.01)",
+    }

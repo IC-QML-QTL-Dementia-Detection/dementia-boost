@@ -19,7 +19,9 @@ from dementia_boost.core.layout import ResultsLayout
 from dementia_boost.telemetry.catalog import (
     ConfigurationFilter,
     build_filter,
+    compact_labels,
     parse_where,
+    varying_fields,
 )
 
 
@@ -105,6 +107,53 @@ class TestWhere:
         """A typo never silently selects everything or nothing."""
         with pytest.raises(ValueError):
             parse_where(items)
+
+
+def _configurations(*specs: RunSpec) -> dict[str, dict]:
+    """Maps each spec's `config_id` to its serialised spec."""
+    return {config_id(spec): spec.to_dict() for spec in specs}
+
+
+class TestCompactLabels:
+    """Labels name only what varies within a selection."""
+
+    def test_only_the_varying_fields_are_named_with_defaults_explicit(
+        self,
+    ) -> None:
+        """The reference circuit is `ansatz paper`, not an empty label."""
+        reference = build_spec(Paradigm.QISKIT_QTL)
+        other = build_spec(Paradigm.QISKIT_QTL, ansatz="trainable_zz")
+
+        labels = compact_labels(_configurations(reference, other))
+
+        assert labels[config_id(reference)] == "ansatz paper"
+        assert labels[config_id(other)] == "ansatz trainable_zz"
+
+    def test_a_field_is_compared_only_where_the_paradigm_can_set_it(self) -> None:
+        """The references have no embedding; that alone does not vary it."""
+        specs = [
+            build_spec(Paradigm.CTL).to_dict(),
+            build_spec(Paradigm.QISKIT_QTL, n_qubits=4).to_dict(),
+            build_spec(Paradigm.QISKIT_QTL, n_qubits=6).to_dict(),
+        ]
+
+        assert varying_fields(specs) == ["paradigm", "n_qubits"]
+
+    def test_every_configuration_gets_its_own_label(self) -> None:
+        """Qubits and layers are named together; the references by paradigm."""
+        specs = [
+            build_spec(Paradigm.CTL),
+            build_spec(Paradigm.QISKIT_QTL, n_qubits=4, n_layers=2),
+            build_spec(Paradigm.QISKIT_QTL, n_qubits=6, n_layers=3),
+        ]
+
+        labels = compact_labels(_configurations(*specs))
+
+        assert sorted(labels.values()) == [
+            "ctl",
+            "qiskit_qtl | 4q x 2L",
+            "qiskit_qtl | 6q x 3L",
+        ]
 
 
 class TestStudy:
