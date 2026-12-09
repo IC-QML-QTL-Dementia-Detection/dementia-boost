@@ -1,12 +1,14 @@
 """Comparative report across paradigms.
 
-The report leads with the mean and standard deviation of every metric across the
-seeds of a paradigm, measured on the test cohort. Next to them it shows the test
-metrics of the run that was selected on the validation cohort. The same
-statistics are also given for the validation cohort, which is the development
-cohort: it selects the backbone and monitors training. No run is chosen on test
-metrics. For each cohort the report also gives the accuracy of always answering
-the majority class and, per paradigm, how many runs predicted a single class.
+The report leads with the mean and standard deviation of every metric over the
+runs of a paradigm's configuration (every fold and seed), measured on the test
+cohort, with the spread across seeds and across folds next to them, the test
+metrics of the run that was selected on validation, and the per-seed ensemble
+of the fold models. The same statistics are also given for the validation
+cohort, which is the development cohort: it selects each fold's backbone and
+monitors training. No run is chosen on test metrics. For each cohort and fold
+the report also gives the accuracy of always answering the majority class and,
+per paradigm, how many runs predicted a single class, per fold and in total.
 """
 
 from collections.abc import Mapping
@@ -17,7 +19,10 @@ from dementia_boost.core.layout import ResultsLayout
 from dementia_boost.telemetry.selection import select_best_run
 from dementia_boost.telemetry.statistics import (
     count_collapsed_runs,
+    fold_ensemble,
     majority_class_accuracy,
+    runs_by_fold,
+    spread_by_seed_and_fold,
 )
 
 REPORT_METRICS = ("accuracy", "precision", "recall", "f1_score", "auc")
@@ -98,20 +103,26 @@ def build_comparative_report(
 
     Returns:
         A dictionary with `metadata` (the selection rule and the run selected
-        per paradigm) and `comparisons`, which has one entry per cohort,
-        `test` and `validation`. Within a cohort, each metric holds
-        `paradigms` (per paradigm: `mean` and `std` across seeds, and on `test`
-        also `selected_on_validation`, the test value of the selected run) and
+        per paradigm), `comparisons`, `ensemble`, and `chance_reference`.
+        `comparisons` has one entry per cohort, `test` and `validation`.
+        Within a cohort, each metric holds `paradigms` (per paradigm: `mean`
+        and `std` over every run, `seed_std` and `fold_std` from
+        `spread_by_seed_and_fold`, and on `test` also
+        `selected_on_validation`, the test value of the selected run) and
         `delta_pct_of_means` (percentage change of the means, for every pair
-        with both paradigms present). `chance_reference` has, per cohort, the
-        majority-class accuracy and each paradigm's count of collapsed runs.
+        with both paradigms present). `ensemble` has, per paradigm, the test
+        metrics of each seed's mean fold-model prediction (`fold_ensemble`).
+        `chance_reference` has, per cohort, the majority-class accuracy of
+        each fold's cohort and each paradigm's count of collapsed runs, in
+        total and per fold.
 
     Raises:
         ValueError: If there are no paradigms, validation and test cover
             different paradigms or describe different configurations of one
             paradigm, a payload is marked with the wrong cohort, the paradigms
-            were trained on different splits or scored on different labels, or
-            a run selected on validation is absent from the test results.
+            were trained on different splits or scored on different labels
+            within a fold, a run selected on validation is absent from the
+            test results, or a seed lacks a fold on test.
     """
     if not test_results:
         raise ValueError("No paradigms to report.")
@@ -152,40 +163,66 @@ def build_comparative_report(
         for name in test_results
     }
 
+    chance_reference = {
+        "test": _chance_reference(test_results),
+        "validation": _chance_reference(val_results),
+    }
     return {
         "metadata": {"selection": SELECTION_RULE, "selected_runs": selected_runs},
         "comparisons": {
             "test": _compare_cohort(test_results, selected_metrics),
             "validation": _compare_cohort(val_results),
         },
-        "chance_reference": {
-            "test": _chance_reference(test_results),
-            "validation": _chance_reference(val_results),
+        "ensemble": {
+            name: fold_ensemble(payload, REPORT_METRICS)
+            for name, payload in test_results.items()
         },
+        "chance_reference": chance_reference,
     }
 
 
 def _chance_reference(results: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     """Compares each paradigm with a model that has no skill, on one cohort.
 
+    Each fold's validation cohort holds other patients, so the majority class
+    is computed per fold (on test every fold gives the same value) and each
+    run is compared with its own fold's.
+
     Args:
         results: Mapping of paradigm name to its results payload on one cohort.
 
     Returns:
-        `majority_class_accuracy` of the cohort and, per paradigm,
-        `collapsed_runs` (see `count_collapsed_runs`).
+        `majority_class_accuracy` per fold (keys are the fold numbers as
+        strings) and, per paradigm, `collapsed_runs`: the counts of
+        `count_collapsed_runs` in total and under `per_fold`.
 
     Raises:
-        ValueError: If the paradigms were scored on different labels.
+        ValueError: If the paradigms were scored on different labels within a
+            fold.
     """
-    runs = [run for payload in results.values() for run in payload["individual_runs"]]
-    majority = majority_class_accuracy(runs)
+    all_runs = [
+        run for payload in results.values() for run in payload["individual_runs"]
+    ]
+    majority = {
+        fold: majority_class_accuracy(runs)
+        for fold, runs in runs_by_fold(all_runs).items()
+    }
+    collapsed: dict[str, Any] = {}
+    for name, payload in results.items():
+        per_fold = {
+            str(fold): count_collapsed_runs(runs, majority[fold])
+            for fold, runs in runs_by_fold(payload["individual_runs"]).items()
+        }
+        totals = {
+            key: sum(counts[key] for counts in per_fold.values())
+            for key in next(iter(per_fold.values()))
+        }
+        collapsed[name] = {**totals, "per_fold": per_fold}
     return {
-        "majority_class_accuracy": majority,
-        "collapsed_runs": {
-            name: count_collapsed_runs(payload["individual_runs"], majority)
-            for name, payload in results.items()
+        "majority_class_accuracy": {
+            str(fold): value for fold, value in majority.items()
         },
+        "collapsed_runs": collapsed,
     }
 
 
@@ -202,11 +239,15 @@ def _compare_cohort(
             When given, each paradigm also reports `selected_on_validation`.
 
     Returns:
-        For each metric, `paradigms` (per paradigm: `mean` and `std` across
-        seeds, and `selected_on_validation` if requested) and
-        `delta_pct_of_means` (percentage change of the means, for every pair
-        with both paradigms present).
+        For each metric, `paradigms` (per paradigm: `mean` and `std` over every
+        run, `seed_std` and `fold_std`, and `selected_on_validation` if
+        requested) and `delta_pct_of_means` (percentage change of the means,
+        for every pair with both paradigms present).
     """
+    spreads = {
+        name: spread_by_seed_and_fold(payload["individual_runs"], REPORT_METRICS)
+        for name, payload in results.items()
+    }
     comparison: dict[str, Any] = {}
     for metric in REPORT_METRICS:
         paradigms = {}
@@ -215,6 +256,7 @@ def _compare_cohort(
             paradigms[name] = {
                 "mean": float(statistics["mean"]),
                 "std": float(statistics["std"]),
+                **spreads[name][metric],
             }
             if selected_metrics is not None:
                 paradigms[name]["selected_on_validation"] = float(

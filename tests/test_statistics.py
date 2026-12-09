@@ -28,11 +28,13 @@ from dementia_boost.telemetry.statistics import (
     bootstrap_patients,
     compare_paired,
     count_collapsed_runs,
+    fold_ensemble,
     holm_adjust,
     majority_class_accuracy,
     patient_probabilities,
     seeds_of_runs,
     share_initial_weights,
+    spread_by_seed_and_fold,
     stratified_resamples,
 )
 
@@ -263,7 +265,8 @@ def _patient_results(
     """Builds a results payload whose runs are scored like the evaluation does.
 
     Args:
-        probabilities: One list of slice probabilities per run.
+        probabilities: One list of slice probabilities per run; run i has seed
+            i on fold 0.
         labels: The slice labels, shared by every run.
         subjects: The subject of each slice, or None for an older file.
 
@@ -271,14 +274,38 @@ def _patient_results(
         A payload with `subject_ids` and runs carrying slice-level metrics.
     """
     runs = [
-        asdict(
-            MetricsAnalyzer.calculate_metrics(
-                f"run_{index}", np.array(labels), np.array(probs)
-            )
-        )
+        {
+            **asdict(
+                MetricsAnalyzer.calculate_metrics(
+                    f"run_{index}", np.array(labels), np.array(probs)
+                )
+            ),
+            "seed": index,
+            "fold": 0,
+        }
         for index, probs in enumerate(probabilities)
     ]
-    return {"cohort": "test", "subject_ids": subjects, "individual_runs": runs}
+    return {
+        "cohort": "test",
+        "configuration": {"config_id": "test_config"},
+        "subject_ids": subjects,
+        "individual_runs": runs,
+    }
+
+
+def _fold_run(
+    seed: int, fold: int, labels: list[int], probabilities: list[float]
+) -> dict:
+    """One run entry of a given seed and fold, scored like the evaluation does."""
+    return {
+        **asdict(
+            MetricsAnalyzer.calculate_metrics(
+                f"run_{fold}_{seed}", np.array(labels), np.array(probabilities)
+            )
+        ),
+        "seed": seed,
+        "fold": fold,
+    }
 
 
 def _random_results(
@@ -395,6 +422,135 @@ class TestPatientLevel:
         second = _random_results(n_patients=12, shift=0.2, seed=0)
         with pytest.raises(ValueError, match="patients"):
             bootstrap_patients(first, ("auc",), other=second)
+
+    def test_validation_folds_are_pooled_into_one_row_per_seed(self) -> None:
+        """On validation each fold sees other patients; a seed's row takes each
+        patient from the fold that validated it, so it covers them all once."""
+        payload = {
+            "cohort": "val",
+            "configuration": {"config_id": "c"},
+            "subject_ids": None,
+            "fold_subject_ids": {"0": ["A", "B"], "1": ["C", "D"]},
+            "individual_runs": [
+                _fold_run(0, 0, [0, 1], [0.1, 0.9]),
+                _fold_run(0, 1, [0, 1], [0.3, 0.7]),
+            ],
+        }
+
+        patients, labels, probabilities = patient_probabilities(payload)
+
+        assert patients == ["A", "B", "C", "D"]
+        assert labels.tolist() == [0, 1, 0, 1]
+        assert probabilities.tolist() == [pytest.approx([0.1, 0.9, 0.3, 0.7])]
+
+    def test_test_patients_average_the_fold_models_of_a_seed(self) -> None:
+        """On test every fold model of a seed scores the same patients; the
+        seed's patient probability is their mean."""
+        payload = {
+            "cohort": "test",
+            "configuration": {"config_id": "c"},
+            "subject_ids": ["A", "B"],
+            "fold_subject_ids": {"0": ["A", "B"], "1": ["A", "B"]},
+            "individual_runs": [
+                _fold_run(0, 0, [0, 1], [0.2, 0.6]),
+                _fold_run(0, 1, [0, 1], [0.4, 1.0]),
+            ],
+        }
+
+        _, _, probabilities = patient_probabilities(payload)
+
+        assert probabilities.tolist() == [pytest.approx([0.3, 0.8])]
+
+
+def _two_fold_payload(values: dict[tuple[int, int], float]) -> dict:
+    """A test payload whose (fold, seed) runs carry the given AUC."""
+    return {
+        "cohort": "test",
+        "configuration": {
+            "config_id": "c",
+            "spec": build_spec("qiskit_qtl").to_dict(),
+        },
+        "individual_runs": [
+            {"run_id": f"r_{fold}_{seed}", "seed": seed, "fold": fold, "auc": auc}
+            for (fold, seed), auc in values.items()
+        ],
+    }
+
+
+class TestFolds:
+    """Validates the statistics that combine the runs of several folds."""
+
+    def test_pairs_seeds_on_their_fold_average_not_per_fold(self) -> None:
+        """Three seeds on two folds give three pairs of fold averages, not six
+        pairs of runs; a seed missing a fold is left out."""
+        first = _two_fold_payload(
+            {(0, 0): 0.7, (1, 0): 0.9, (0, 1): 0.6, (1, 1): 0.6, (0, 2): 0.5}
+        )
+        first["individual_runs"].append(
+            {"run_id": "r_1_2", "seed": 2, "fold": 1, "auc": 0.7}
+        )
+        second = _two_fold_payload(
+            {(0, 0): 0.6, (1, 0): 0.6, (0, 1): 0.6, (1, 1): 0.6, (0, 2): 0.6}
+        )
+
+        result = compare_paired(first, second, ("auc",))
+
+        assert (result["folds"], result["pairs"]) == (2, 2)
+        assert result["only_first"] == 1
+        assert result["metrics"]["auc"]["median_difference"] == pytest.approx(0.1)
+
+    def test_configurations_on_different_folds_are_refused(self) -> None:
+        """Fold averages over different folds are not comparable."""
+        first = _two_fold_payload({(0, 0): 0.7, (1, 0): 0.9})
+        second = _two_fold_payload({(0, 0): 0.6})
+        with pytest.raises(ValueError, match="folds"):
+            compare_paired(first, second, ("auc",))
+
+    def test_spread_is_split_into_seeds_and_folds(self) -> None:
+        """Fold means 0.6 and 0.8 spread by 0.1 across folds; every seed has the
+        same fold average, so nothing spreads across seeds."""
+        runs = _two_fold_payload({(0, 0): 0.5, (0, 1): 0.7, (1, 0): 0.9, (1, 1): 0.7})[
+            "individual_runs"
+        ]
+
+        spread = spread_by_seed_and_fold(runs, ("auc",))["auc"]
+
+        assert spread["fold_std"] == pytest.approx(0.1)
+        assert spread["seed_std"] == pytest.approx(0.0)
+
+    def test_ensemble_averages_each_seeds_fold_models(self) -> None:
+        """Two fold models of one seed, each half right, average to a perfect
+        ranking that neither has alone."""
+        labels = [0, 0, 1, 1]
+        payload = {
+            "cohort": "test",
+            "configuration": {"config_id": "c"},
+            "individual_runs": [
+                _fold_run(0, 0, labels, [0.1, 0.6, 0.4, 0.9]),
+                _fold_run(0, 1, labels, [0.6, 0.1, 0.9, 0.4]),
+            ],
+        }
+
+        ensemble = fold_ensemble(payload, ("auc", "accuracy"))
+
+        assert (ensemble["seeds"], ensemble["folds"]) == (1, 2)
+        assert ensemble["auc"]["mean"] == pytest.approx(1.0)
+        assert ensemble["accuracy"]["mean"] == pytest.approx(1.0)
+
+    def test_ensemble_refuses_a_seed_with_a_missing_fold(self) -> None:
+        """A seed without every fold model has no ensemble prediction."""
+        labels = [0, 1]
+        payload = {
+            "cohort": "test",
+            "configuration": {"config_id": "c"},
+            "individual_runs": [
+                _fold_run(0, 0, labels, [0.2, 0.8]),
+                _fold_run(0, 1, labels, [0.2, 0.8]),
+                _fold_run(1, 0, labels, [0.2, 0.8]),
+            ],
+        }
+        with pytest.raises(ValueError, match=r"Seeds \[1\]"):
+            fold_ensemble(payload, ("auc",))
 
 
 def _initial_head(seed: int, **options) -> QiskitQuantumClassifierHead:

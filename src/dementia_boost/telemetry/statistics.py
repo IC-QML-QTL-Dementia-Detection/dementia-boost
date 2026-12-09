@@ -8,16 +8,21 @@ from the same files as the report and regenerated with every evaluation.
   class of the cohort, the reference for "no skill".
 - `count_collapsed_runs`: runs that predict a single class, or score at or
   below that reference, and runs whose output is the same for every slice.
-- `compare_paired`: two configurations compared seed by seed (Wilcoxon
-  signed-rank test, Hodges-Lehmann estimate with an interval, Holm-adjusted
-  p-values over the metrics). Seeds are read from the runs with
-  `seeds_of_runs`; `share_initial_weights` says whether one seed gave both
-  configurations the same initial weights, which is what makes the pairing
-  informative.
+- `compare_paired`: two configurations compared seed by seed, each seed's
+  metric averaged over its folds first (Wilcoxon signed-rank test,
+  Hodges-Lehmann estimate with an interval, Holm-adjusted p-values over the
+  metrics). Seeds are read from the runs with `seeds_of_runs`;
+  `share_initial_weights` says whether one seed gave both configurations the
+  same initial weights, which is what makes the pairing informative.
 - `bootstrap_patients`: metrics per patient (the mean probability of each
-  patient's slices) and a class-stratified bootstrap over the patients, for one
-  configuration or the paired difference of two. Unlike the seed spread, it
-  measures how the numbers would move with other patients of the same kind.
+  patient's slices, per seed, pooled over the folds) and a class-stratified
+  bootstrap over the patients, for one configuration or the paired difference
+  of two. Unlike the seed spread, it measures how the numbers would move with
+  other patients of the same kind.
+- `spread_by_seed_and_fold`: the spread across seeds and the spread across
+  folds of a metric, reported next to each other.
+- `fold_ensemble`: on test, the metrics of each seed's mean fold-model
+  prediction, summarised over the seeds.
 """
 
 import math
@@ -141,6 +146,139 @@ def seeds_of_runs(payload: Mapping[str, Any]) -> dict[str, int]:
     return {run["run_id"]: run["seed"] for run in runs}
 
 
+def runs_by_fold(
+    runs: Sequence[Mapping[str, Any]],
+) -> dict[int | None, list[Mapping[str, Any]]]:
+    """Groups run entries by their fold, in run order within each fold.
+
+    Args:
+        runs: Run entries with `fold` (None for results without folds).
+
+    Returns:
+        Mapping of fold to its runs, folds ascending (None first).
+    """
+    grouped: dict[int | None, list[Mapping[str, Any]]] = {}
+    for run in runs:
+        grouped.setdefault(run.get("fold"), []).append(run)
+    return dict(
+        sorted(grouped.items(), key=lambda item: (item[0] is not None, item[0]))
+    )
+
+
+def complete_seeds(payload: Mapping[str, Any]) -> dict[int, list[Mapping[str, Any]]]:
+    """Groups the runs of a payload by seed, keeping seeds that ran every fold.
+
+    A seed's fold average is only comparable with another's when both cover
+    the same folds, so a seed missing a fold of the payload is left out.
+
+    Args:
+        payload: A results payload whose runs record their seed and fold.
+
+    Returns:
+        Mapping of seed to its runs, one per fold in fold order, seeds
+        ascending; only seeds with every fold of the payload.
+
+    Raises:
+        ValueError: If a run has no recorded seed, or a seed ran a fold twice.
+    """
+    seeds = seeds_of_runs(payload)
+    folds = set(runs_by_fold(payload["individual_runs"]))
+    grouped: dict[int, list[Mapping[str, Any]]] = {}
+    for run in payload["individual_runs"]:
+        grouped.setdefault(seeds[run["run_id"]], []).append(run)
+    complete = {}
+    for seed in sorted(grouped):
+        seed_folds = [run.get("fold") for run in grouped[seed]]
+        if len(set(seed_folds)) != len(seed_folds):
+            raise ValueError(f"Seed {seed} has more than one run of a fold.")
+        if set(seed_folds) == folds:
+            complete[seed] = sorted(
+                grouped[seed],
+                key=lambda run: (run.get("fold") is not None, run.get("fold")),
+            )
+    return complete
+
+
+def spread_by_seed_and_fold(
+    runs: Sequence[Mapping[str, Any]], metrics: Sequence[str]
+) -> dict[str, dict[str, float]]:
+    """Separates the spread of a metric into its seed and fold parts.
+
+    Args:
+        runs: Run entries with `seed`, `fold`, and the metrics.
+        metrics: Names of the metrics.
+
+    Returns:
+        Per metric, `seed_std` (standard deviation over the seeds of each
+        seed's mean over its folds) and `fold_std` (standard deviation over
+        the folds of each fold's mean over its seeds); 0 with a single seed or
+        fold.
+    """
+    spread: dict[str, dict[str, float]] = {}
+    for metric in metrics:
+        by_seed: dict[Any, list[float]] = {}
+        by_fold: dict[Any, list[float]] = {}
+        for run in runs:
+            by_seed.setdefault(run.get("seed"), []).append(float(run[metric]))
+            by_fold.setdefault(run.get("fold"), []).append(float(run[metric]))
+        spread[metric] = {
+            "seed_std": float(np.std([np.mean(v) for v in by_seed.values()])),
+            "fold_std": float(np.std([np.mean(v) for v in by_fold.values()])),
+        }
+    return spread
+
+
+def fold_ensemble(payload: Mapping[str, Any], metrics: Sequence[str]) -> dict[str, Any]:
+    """Scores, per seed, the mean of the fold models' probabilities.
+
+    Every fold model of a seed predicts the same test slices, so averaging
+    their probabilities gives one ensemble prediction per seed without any
+    training. The metric is computed per seed and summarised over the seeds.
+
+    Args:
+        payload: A test results payload whose runs record seed and fold.
+        metrics: Names among accuracy, precision, recall, f1_score, and auc.
+
+    Returns:
+        `seeds` and `folds` (the counts) and per metric the `mean` and `std`
+        (population) over the seeds.
+
+    Raises:
+        ValueError: If the payload is not from the test cohort, a seed lacks a
+            fold, or the runs were not scored on the same slices.
+    """
+    if payload.get("cohort") != "test":
+        raise ValueError("The fold ensemble is computed on the test cohort only.")
+    runs = payload["individual_runs"]
+    folds = set(runs_by_fold(runs))
+    seeds = complete_seeds(payload)
+    all_seeds = set(seeds_of_runs(payload).values())
+    missing = sorted(all_seeds - set(seeds))
+    if missing:
+        raise ValueError(
+            f"Seeds {missing} lack a fold of {sorted(folds, key=str)}; the "
+            "ensemble needs every fold of every seed."
+        )
+    labels = np.asarray(runs[0]["y_true"])
+    if any(not np.array_equal(run["y_true"], labels) for run in runs):
+        raise ValueError("The runs were not scored on the same test slices.")
+    probabilities = np.array(
+        [np.mean([run["y_prob"] for run in seeds[seed]], axis=0) for seed in seeds]
+    )
+    values = _metrics_of_runs(labels, probabilities, metrics)
+    return {
+        "seeds": len(seeds),
+        "folds": len(folds),
+        **{
+            metric: {
+                "mean": float(values[metric].mean()),
+                "std": float(values[metric].std()),
+            }
+            for metric in metrics
+        },
+    }
+
+
 def share_initial_weights(first: Mapping[str, Any], second: Mapping[str, Any]) -> bool:
     """Says whether one seed gives two configurations the same initial weights.
 
@@ -214,12 +352,16 @@ def compare_paired(
 ) -> dict[str, Any]:
     """Compares two configurations seed by seed on one cohort.
 
-    For every seed both configurations ran, the difference `first - second`
-    of each metric is formed. Per metric the result gives the number of seeds
-    where the first configuration is higher (wins), lower (losses), or equal
-    (ties), the median difference, the Hodges-Lehmann estimate with its
-    interval, and the Wilcoxon signed-rank p-value (ties dropped), raw and
-    Holm-adjusted over the metrics.
+    Each seed's metric is first averaged over its folds, and the seeds are
+    then paired: the runs of one seed on different folds share the seed but
+    not the patients, so pairing every (fold, seed) separately would count one
+    seed several times. Only seeds that ran every fold of the payload are
+    used. For every seed both configurations have, the difference
+    `first - second` of each fold-averaged metric is formed. Per metric the
+    result gives the number of seeds where the first configuration is higher
+    (wins), lower (losses), or equal (ties), the median difference, the
+    Hodges-Lehmann estimate with its interval, and the Wilcoxon signed-rank
+    p-value (ties dropped), raw and Holm-adjusted over the metrics.
 
     Args:
         first: Results payload of the first configuration.
@@ -227,13 +369,15 @@ def compare_paired(
         metrics: Names of the metrics to compare.
 
     Returns:
-        `cohort`, `pairs` (shared seeds), `only_first` and `only_second` (seeds
-        on one side only), `same_initial_weights` (see `share_initial_weights`),
-        and `metrics` (per metric, the statistics above).
+        `cohort`, `folds` (how many each seed is averaged over), `pairs`
+        (shared complete seeds), `only_first` and `only_second` (complete
+        seeds on one side only), `same_initial_weights` (see
+        `share_initial_weights`), and `metrics` (per metric, the statistics
+        above).
 
     Raises:
-        ValueError: If the payloads are of different cohorts or splits, or
-            share no seed.
+        ValueError: If the payloads are of different cohorts or splits, cover
+            different folds, or share no complete seed.
     """
     if first["cohort"] != second["cohort"]:
         raise ValueError(
@@ -247,16 +391,23 @@ def compare_paired(
             f"{first_spec['split_id']} and {second_spec['split_id']}."
         )
 
-    first_runs = _runs_by_seed(first)
-    second_runs = _runs_by_seed(second)
-    shared = sorted(set(first_runs) & set(second_runs))
+    first_folds = set(runs_by_fold(first["individual_runs"]))
+    second_folds = set(runs_by_fold(second["individual_runs"]))
+    if first_folds != second_folds:
+        raise ValueError(
+            "The configurations cover different folds: "
+            f"{sorted(first_folds, key=str)} and {sorted(second_folds, key=str)}."
+        )
+    first_seeds = _fold_means(first, metrics)
+    second_seeds = _fold_means(second, metrics)
+    shared = sorted(set(first_seeds) & set(second_seeds))
     if not shared:
         raise ValueError("The two configurations share no seed to pair.")
 
     compared: dict[str, dict[str, Any]] = {}
     for metric in metrics:
         differences = np.array(
-            [first_runs[s][metric] - second_runs[s][metric] for s in shared],
+            [first_seeds[s][metric] - second_seeds[s][metric] for s in shared],
             dtype=float,
         )
         estimate, interval = _hodges_lehmann(differences)
@@ -282,9 +433,10 @@ def compare_paired(
 
     return {
         "cohort": first["cohort"],
+        "folds": len(first_folds),
         "pairs": len(shared),
-        "only_first": len(first_runs) - len(shared),
-        "only_second": len(second_runs) - len(shared),
+        "only_first": len(first_seeds) - len(shared),
+        "only_second": len(second_seeds) - len(shared),
         "same_initial_weights": share_initial_weights(first_spec, second_spec),
         "metrics": compared,
     }
@@ -293,47 +445,87 @@ def compare_paired(
 def patient_probabilities(
     payload: Mapping[str, Any],
 ) -> tuple[list[str], np.ndarray, np.ndarray]:
-    """Turns the slice predictions of every run into one prediction per patient.
+    """Turns each seed's slice predictions into one prediction per patient.
 
-    A patient's probability is the mean of the probabilities of its slices; its
-    label is the label of its slices, which is constant per subject.
+    Within a run, a patient's probability is the mean of the probabilities of
+    its slices; its label is the label of its slices, which is constant per
+    subject. A seed's probability for a patient is the mean over the seed's
+    runs that saw the patient: on test, every fold model of the seed (a
+    patient-level ensemble); on validation, the one fold that validated the
+    patient, so the seed's row covers every non-test patient once. Only seeds
+    that ran every fold of the payload are used.
 
     Args:
-        payload: A results payload with `subject_ids` and `individual_runs`.
+        payload: A results payload with `individual_runs` (each recording its
+            seed and fold) and `fold_subject_ids` or `subject_ids`.
 
     Returns:
-        The patients (sorted Subject IDs), their labels of shape `(n_patients,)`,
-        and the probabilities of shape `(n_runs, n_patients)`.
+        The patients (sorted Subject IDs), their labels of shape
+        `(n_patients,)`, and the probabilities of shape
+        `(n_seeds, n_patients)`, seeds ascending.
 
     Raises:
         ValueError: If the payload has no subject IDs (it was evaluated before
-            they were recorded), the runs were scored on different labels, or a
-            patient's slices carry two labels.
+            they were recorded), a run's subjects and labels disagree in
+            length, no seed ran every fold, or a patient carries two labels.
     """
-    subjects = payload.get("subject_ids")
-    if subjects is None:
-        raise ValueError(
-            "These results have no subject IDs; re-run the evaluation script so "
-            "they are recorded."
-        )
-    runs = payload["individual_runs"]
-    labels = np.asarray(runs[0]["y_true"])
-    if any(not np.array_equal(run["y_true"], labels) for run in runs):
-        raise ValueError("The runs were scored on different labels.")
+    seeds = complete_seeds(payload)
+    if not seeds:
+        raise ValueError("No seed of these results ran every fold.")
+    per_seed: list[dict[str, list[float]]] = []
+    patient_labels: dict[str, int] = {}
+    for runs in seeds.values():
+        collected: dict[str, list[float]] = {}
+        for run in runs:
+            subjects = _subjects_of_run(payload, run)
+            if len(subjects) != len(run["y_true"]):
+                raise ValueError(
+                    f"Run {run['run_id']} has {len(run['y_true'])} slices but "
+                    f"{len(subjects)} subjects."
+                )
+            by_patient: dict[str, list[float]] = {}
+            for subject, label, probability in zip(
+                subjects, run["y_true"], run["y_prob"], strict=True
+            ):
+                if patient_labels.setdefault(subject, int(label)) != int(label):
+                    raise ValueError(f"Patient {subject} has slices with two labels.")
+                by_patient.setdefault(subject, []).append(float(probability))
+            for subject, values in by_patient.items():
+                collected.setdefault(subject, []).append(float(np.mean(values)))
+        per_seed.append(collected)
 
-    patients = sorted(set(subjects))
-    column = np.array([patients.index(subject) for subject in subjects])
-    membership = np.eye(len(patients))[column]
-    patient_labels = np.empty(len(patients), dtype=int)
-    for index, patient in enumerate(patients):
-        found = set(labels[column == index].tolist())
-        if len(found) != 1:
-            raise ValueError(f"Patient {patient} has slices with labels {found}.")
-        patient_labels[index] = found.pop()
+    patients = sorted(patient_labels)
+    if any(set(row) != set(patients) for row in per_seed):
+        raise ValueError("The seeds did not see the same patients.")
+    probabilities = np.array(
+        [[float(np.mean(row[patient])) for patient in patients] for row in per_seed]
+    )
+    labels = np.array([patient_labels[patient] for patient in patients], dtype=int)
+    return patients, labels, probabilities
 
-    probabilities = np.array([run["y_prob"] for run in runs], dtype=float)
-    means = probabilities @ membership / membership.sum(axis=0)
-    return patients, patient_labels, means
+
+def _subjects_of_run(payload: Mapping[str, Any], run: Mapping[str, Any]) -> list[str]:
+    """Returns the subject of each slice a run was scored on.
+
+    Args:
+        payload: A results payload.
+        run: One of its runs.
+
+    Returns:
+        The run's fold's subject list, or the shared list.
+
+    Raises:
+        ValueError: If the payload has no subject IDs for the run.
+    """
+    by_fold = payload.get("fold_subject_ids")
+    if by_fold is not None and str(run.get("fold")) in by_fold:
+        return list(by_fold[str(run.get("fold"))])
+    if payload.get("subject_ids") is not None:
+        return list(payload["subject_ids"])
+    raise ValueError(
+        "These results have no subject IDs; re-run the evaluation script so "
+        "they are recorded."
+    )
 
 
 def stratified_resamples(labels: np.ndarray, n_resamples: int, seed: int) -> np.ndarray:
@@ -433,15 +625,17 @@ def bootstrap_patients(
 ) -> dict[str, Any]:
     """Measures patient-level metrics and their spread over patients.
 
-    For every run the slice probabilities are averaged per patient, the metric
-    is computed over the patients, and the runs are averaged: the seed-mean
-    patient-level metric. The patients are then resampled with replacement
-    within each class, and the same seed-mean is computed on every resample.
-    With `other`, both configurations are scored on the same resamples, which
-    gives an interval for their difference.
+    For every seed the slice probabilities are turned into one probability per
+    patient (`patient_probabilities`: on test the seed's fold models are
+    averaged, on validation every non-test patient comes from the fold that
+    validated it), the metric is computed over the patients, and the seeds are
+    averaged: the seed-mean patient-level metric. The patients are then
+    resampled with replacement within each class, and the same seed-mean is
+    computed on every resample. With `other`, both configurations are scored on
+    the same resamples, which gives an interval for their difference.
 
     Args:
-        payload: Results payload of the configuration, with `subject_ids`.
+        payload: Results payload of the configuration, with subject IDs.
         metrics: Names of the metrics to compute.
         n_resamples: Number of bootstrap resamples.
         seed: Seed of the resampling, so intervals are reproducible.
@@ -505,14 +699,23 @@ def bootstrap_patients(
     return summary
 
 
-def _runs_by_seed(payload: Mapping[str, Any]) -> dict[int, Mapping[str, Any]]:
-    """Indexes the runs of a results payload by their seed.
+def _fold_means(
+    payload: Mapping[str, Any], metrics: Sequence[str]
+) -> dict[int, dict[str, float]]:
+    """Averages each complete seed's metrics over its folds.
 
     Args:
-        payload: A results payload.
+        payload: A results payload whose runs record seed and fold.
+        metrics: Names of the metrics.
 
     Returns:
-        Mapping of seed to the run's entry.
+        Mapping of seed to its fold-averaged metrics, for the seeds that ran
+        every fold of the payload.
     """
-    seeds = seeds_of_runs(payload)
-    return {seeds[run["run_id"]]: run for run in payload["individual_runs"]}
+    return {
+        seed: {
+            metric: float(np.mean([float(run[metric]) for run in runs]))
+            for metric in metrics
+        }
+        for seed, runs in complete_seeds(payload).items()
+    }

@@ -49,13 +49,15 @@ def _write(layout: ResultsLayout, spec: RunSpec, finished: bool = True) -> None:
 
 @pytest.fixture
 def populated(tmp_path: Path):
-    """A layout with two Qiskit QTL configurations and one baseline."""
+    """A layout with two Qiskit QTL configurations (the first on two folds,
+    each with its own backbone) and one baseline."""
     layout = ResultsLayout(str(tmp_path))
     specs = [
         build_spec("qiskit_qtl", seed=3),
         build_spec("qiskit_qtl", seed=4),
         build_spec("qiskit_qtl", seed=3, n_layers=2),
         build_spec("baseline", seed=1),
+        build_spec("qiskit_qtl", seed=3, fold=1, backbone_id="a" * 12),
     ]
     for spec in specs:
         _write(layout, spec)
@@ -65,8 +67,11 @@ def populated(tmp_path: Path):
 class TestRows:
     """Validates the table rows."""
 
-    def test_one_row_per_configuration_with_its_seeds(self, populated) -> None:
-        """A configuration row names the label and lists the seeds."""
+    def test_one_row_per_configuration_with_its_folds_and_seeds(
+        self, populated
+    ) -> None:
+        """A configuration row names the label, counts the runs of every fold,
+        and lists the distinct folds and seeds once each."""
         layout, specs, runs = populated
 
         rows = configuration_rows(runs)
@@ -75,17 +80,21 @@ class TestRows:
         angle = next(r for r in rows if r["config_id"] == config_id(specs[0]))
         assert angle["paradigm"] == "qiskit_qtl"
         assert angle["label"] == "qiskit_qtl | angle | 2q x 1L | lr 0.001"
+        assert angle["folds"] == "0,1"
         assert angle["seeds"] == "3,4"
-        assert angle["n_runs"] == 2
+        assert angle["n_runs"] == 3
         assert angle["split_id"] == "5192b1b7c0d3"
 
     def test_one_row_per_run_with_ids_and_paths(self, populated) -> None:
-        """A run row connects the run ID to its seed, configuration, and files."""
+        """A run row connects the run ID to its fold, seed, configuration, and
+        files."""
         layout, specs, runs = populated
 
         rows = run_rows(runs, layout)
 
-        assert len(rows) == 4
+        assert len(rows) == 5
+        row = next(r for r in rows if r["run_id"] == run_id(specs[4]))
+        assert (row["fold"], row["seed"]) == (1, 3)
         row = next(r for r in rows if r["run_id"] == run_id(specs[1]))
         assert row["seed"] == 4
         assert row["config_id"] == config_id(specs[1])
@@ -120,7 +129,8 @@ class TestFindMatches:
     def test_a_config_id_prefix_finds_the_configuration_and_its_runs(
         self, populated
     ) -> None:
-        """A configuration ID leads to its spec without the seed and its runs."""
+        """A configuration ID leads to its spec without seed and fold, and to
+        its runs on every fold."""
         layout, specs, runs = populated
 
         matches = find_matches(runs, layout, config_id(specs[0])[:6])
@@ -128,10 +138,11 @@ class TestFindMatches:
         assert len(matches) == 1
         match = matches[0]
         assert match["kind"] == "configuration"
-        assert "seed" not in match["spec"]
+        assert "seed" not in match["spec"] and "fold" not in match["spec"]
         assert match["runs"] == [
-            {"seed": 3, "run_id": run_id(specs[0])},
-            {"seed": 4, "run_id": run_id(specs[1])},
+            {"fold": 0, "seed": 3, "run_id": run_id(specs[0])},
+            {"fold": 0, "seed": 4, "run_id": run_id(specs[1])},
+            {"fold": 1, "seed": 3, "run_id": run_id(specs[4])},
         ]
         assert match["files"]["config"] == layout.config_path(specs[0])
 

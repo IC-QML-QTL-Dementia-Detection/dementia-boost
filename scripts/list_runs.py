@@ -32,11 +32,13 @@ CONFIGURATION_COLUMNS = [
     "label",
     "split_id",
     "n_runs",
+    "folds",
     "seeds",
 ]
 RUN_COLUMNS = [
     "paradigm",
     "config_id",
+    "fold",
     "seed",
     "run_id",
     "finished",
