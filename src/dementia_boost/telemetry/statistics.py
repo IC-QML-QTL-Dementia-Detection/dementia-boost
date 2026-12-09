@@ -10,7 +10,7 @@ from the same files as the report and regenerated with every evaluation.
   below that reference, and runs whose output is the same for every slice.
 - `compare_paired`: two configurations compared seed by seed (Wilcoxon
   signed-rank test, Hodges-Lehmann estimate with an interval, Holm-adjusted
-  p-values over the metrics). Seeds are recovered from the run IDs with
+  p-values over the metrics). Seeds are read from the runs with
   `seeds_of_runs`; `share_initial_weights` says whether one seed gave both
   configurations the same initial weights, which is what makes the pairing
   informative.
@@ -27,9 +27,6 @@ from typing import Any, cast
 import numpy as np
 from scipy.stats import norm, rankdata, wilcoxon
 
-from dementia_boost.core.identity import RunSpec, run_id
-
-SEED_SEARCH_LIMIT: int = 10_000
 CONFIDENCE: float = 0.95
 DEFAULT_RESAMPLES: int = 2_000
 THRESHOLD: float = 0.5
@@ -118,38 +115,33 @@ def count_collapsed_runs(
 
 
 def seeds_of_runs(payload: Mapping[str, Any]) -> dict[str, int]:
-    """Recovers the seed of every run in a results payload.
+    """Reads the seed of every run in a results payload.
 
-    A `run_id` hashes the configuration's spec plus the seed, so hashing the
-    stored spec with candidate seeds finds each run's seed; nothing is parsed.
+    The evaluation records each run's seed next to its metrics, so nothing is
+    parsed or reconstructed.
 
     Args:
-        payload: A results payload with `configuration` and `individual_runs`.
+        payload: A results payload with `individual_runs`.
 
     Returns:
         Mapping of run ID to its seed.
 
     Raises:
-        ValueError: If a run's ID matches no seed below `SEED_SEARCH_LIMIT`, so
-            the run does not belong to the payload's configuration.
+        ValueError: If a run has no recorded seed (results written before the
+            evaluation recorded it; evaluate again).
     """
-    spec = payload["configuration"]["spec"]
-    wanted = {run["run_id"] for run in payload["individual_runs"]}
-    seeds: dict[str, int] = {}
-    for seed in range(SEED_SEARCH_LIMIT):
-        identifier = run_id(RunSpec.from_dict({**spec, "seed": seed}))
-        if identifier in wanted:
-            seeds[identifier] = seed
-            if len(seeds) == len(wanted):
-                return seeds
-    missing = sorted(wanted - set(seeds))
-    raise ValueError(
-        f"Runs {missing} match no seed of configuration "
-        f"{payload['configuration']['config_id']!r}."
-    )
+    runs = payload["individual_runs"]
+    missing = sorted(run["run_id"] for run in runs if run.get("seed") is None)
+    if missing:
+        raise ValueError(
+            f"Runs {missing} of configuration "
+            f"{payload['configuration']['config_id']!r} have no recorded seed; "
+            "evaluate the configuration again."
+        )
+    return {run["run_id"]: run["seed"] for run in runs}
 
 
-def share_initial_weights(first: RunSpec, second: RunSpec) -> bool:
+def share_initial_weights(first: Mapping[str, Any], second: Mapping[str, Any]) -> bool:
     """Says whether one seed gives two configurations the same initial weights.
 
     The weights are drawn in a fixed order, so the same seed gives the same
@@ -158,14 +150,15 @@ def share_initial_weights(first: RunSpec, second: RunSpec) -> bool:
     and the learning rates do not change the shapes.
 
     Args:
-        first: Spec of a run of the first configuration.
-        second: Spec of a run of the second configuration.
+        first: Serialised spec of the first configuration (a results file's
+            `configuration.spec`, or `RunSpec.to_dict()`).
+        second: Serialised spec of the second configuration.
 
     Returns:
         True if seed `s` starts both configurations from the same weights.
     """
     fields = ("paradigm", "n_qubits", "n_layers", "ansatz", "head", "hidden_features")
-    return all(getattr(first, name) == getattr(second, name) for name in fields)
+    return all(first.get(name) == second.get(name) for name in fields)
 
 
 def holm_adjust(p_values: Mapping[str, float]) -> dict[str, float]:
@@ -292,10 +285,7 @@ def compare_paired(
         "pairs": len(shared),
         "only_first": len(first_runs) - len(shared),
         "only_second": len(second_runs) - len(shared),
-        "same_initial_weights": share_initial_weights(
-            RunSpec.from_dict({**first_spec, "seed": 0}),
-            RunSpec.from_dict({**second_spec, "seed": 0}),
-        ),
+        "same_initial_weights": share_initial_weights(first_spec, second_spec),
         "metrics": compared,
     }
 

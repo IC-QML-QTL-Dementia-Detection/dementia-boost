@@ -46,10 +46,16 @@ _HEAD_FIELDS = (
     "spsa_epsilon",
     "backbone_id",
 )
+RUN_ONLY_FIELDS = ("seed", "fold", "backbone_id")
+"""Fields that tell the runs of one configuration apart and are left out of
+its `config_id`: the seed, the cross-validation fold, and the backbone, which
+is selected per fold."""
+
 _REQUIRED: dict[Paradigm, tuple[str, ...]] = {
-    Paradigm.BASELINE: (),
-    Paradigm.CTL: ("backbone_id",),
+    Paradigm.BASELINE: ("fold",),
+    Paradigm.CTL: ("fold", "backbone_id"),
     Paradigm.QISKIT_QTL: (
+        "fold",
         "embedding",
         "n_qubits",
         "n_layers",
@@ -106,8 +112,12 @@ class RunSpec:
         lr_gamma: `StepLR` decay factor.
         epochs: Number of training epochs.
         batch_size: Training batch size.
-        split_id: ID of the data split the run was trained on.
+        split_id: ID of the cross-validation scheme (test cohort and folds) the
+            run was trained on.
         seed: Random seed of the run.
+        fold: The cross-validation fold the run trained and validated on
+            (required; optional in the type only because it follows the
+            fields without defaults). Heads take the fold of their backbone.
         embedding: Registry name of the embedding (feature map) that loads the
             features into the circuit (quantum heads only).
         ansatz: Registry name of the Ansatz, the variational block repeated
@@ -141,6 +151,7 @@ class RunSpec:
     batch_size: int
     split_id: str
     seed: int
+    fold: int | None = None
     embedding: str | None = None
     ansatz: str | None = None
     reupload: bool | None = None
@@ -184,6 +195,8 @@ class RunSpec:
         for name in _FORBIDDEN[self.paradigm]:
             if getattr(self, name) is not None:
                 raise ValueError(f"A {paradigm} spec must not set {name}.")
+        if self.fold is not None and self.fold < 0:
+            raise ValueError(f"The fold must not be negative, got {self.fold}.")
 
     def to_dict(self) -> dict[str, Any]:
         """Serialises the spec, every field included (`None` ones too).
@@ -208,22 +221,41 @@ class RunSpec:
         return cls(**data)
 
 
-def config_id(spec: RunSpec) -> str:
-    """Hashes every field of the spec except the seed.
+def configuration_fields(spec: RunSpec) -> dict[str, Any]:
+    """Serialises the fields that define a configuration.
+
+    Every field except `RUN_ONLY_FIELDS` (seed, fold, backbone), so the runs of
+    one configuration on every fold and seed share them.
 
     Args:
         spec: The run specification.
 
     Returns:
-        The ID shared by all seeds of one configuration.
+        The serialised spec without the run-only fields.
     """
     payload = spec.to_dict()
-    del payload["seed"]
-    return short_hash(payload)
+    for name in RUN_ONLY_FIELDS:
+        del payload[name]
+    return payload
+
+
+def config_id(spec: RunSpec) -> str:
+    """Hashes every field of the spec except the seed, the fold, and the backbone.
+
+    The configuration is what a study ranks: the same hyperparameters on every
+    fold, each fold with its own backbone, averaged over the seeds.
+
+    Args:
+        spec: The run specification.
+
+    Returns:
+        The ID shared by all runs of one configuration, across folds and seeds.
+    """
+    return short_hash(configuration_fields(spec))
 
 
 def run_id(spec: RunSpec) -> str:
-    """Hashes every field of the spec, the seed included.
+    """Hashes every field of the spec, the seed, fold, and backbone included.
 
     Args:
         spec: The run specification.
@@ -260,11 +292,12 @@ def label(spec: RunSpec, include_seed: bool = True) -> str:
 
     Args:
         spec: The run specification.
-        include_seed: Whether to end the label with the seed. Leave it out for
-            legends that cover all seeds of a configuration.
+        include_seed: Whether to end the label with the fold and the seed,
+            which name one run. Leave them out for legends that cover a whole
+            configuration.
 
     Returns:
-        For example `qiskit_qtl | angle | 6q x 4L | lr 0.0001 | seed 3`.
+        For example `qiskit_qtl | angle | 6q x 4L | lr 0.0001 | fold 2 | seed 3`.
     """
     parts = [spec.paradigm.value]
     if spec.head is not None:
@@ -283,5 +316,7 @@ def label(spec: RunSpec, include_seed: bool = True) -> str:
     if spec.quantum_lr is not None:
         parts.append(f"qlr {spec.quantum_lr:g}")
     if include_seed:
+        if spec.fold is not None:
+            parts.append(f"fold {spec.fold}")
         parts.append(f"seed {spec.seed}")
     return " | ".join(parts)

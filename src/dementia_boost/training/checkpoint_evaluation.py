@@ -174,6 +174,9 @@ def evaluate_paradigm(
         evaluator = ModelEvaluator(model=build_model(finished[0]), device=device)
         checkpoints = [(run_id(s), layout.checkpoint_path(s)) for s in finished]
         results = evaluate_checkpoints(evaluator, checkpoints, loaders)
+        for cohort_results in results.values():
+            for result, spec in zip(cohort_results, finished, strict=True):
+                result.seed, result.fold = spec.seed, spec.fold
         paths = save_configuration_results(layout, finished[0], results, subjects)
 
         logger.info(f"Results saved to {paths}")

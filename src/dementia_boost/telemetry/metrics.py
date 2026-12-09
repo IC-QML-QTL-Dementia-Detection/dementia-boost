@@ -42,6 +42,9 @@ class EvaluationResult:
         confusion_matrix: 2x2 confusion matrix as a nested integer list.
         y_true: Ground-truth binary classification labels.
         y_prob: Predicted model probability values.
+        seed: Seed of the run, recorded by the evaluation so runs can be
+            paired by seed without reconstructing their IDs.
+        fold: Cross-validation fold of the run, recorded likewise.
     """
 
     run_id: str
@@ -54,6 +57,8 @@ class EvaluationResult:
     confusion_matrix: list[list[int]]
     y_true: list[int]
     y_prob: list[float]
+    seed: int | None = None
+    fold: int | None = None
 
 
 @dataclass

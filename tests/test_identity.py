@@ -41,6 +41,7 @@ def _baseline(**overrides) -> RunSpec:
         "batch_size": 64,
         "split_id": _SPLIT_ID,
         "seed": 17,
+        "fold": 0,
     }
     return RunSpec(**{**fields, **overrides})
 
@@ -129,20 +130,24 @@ class TestIdentity:
         "epochs": 50,
         "batch_size": 32,
         "gradient": "parameter_shift",
-        "backbone_id": "a" * ID_LENGTH,
         "split_id": "b" * ID_LENGTH,
     }
 
     @pytest.mark.parametrize("field", sorted(_CHANGES))
-    def test_any_field_change_changes_both_ids(self, field: str) -> None:
-        """Changing one field (other than the seed) gives a new run and config."""
+    def test_any_configuration_field_change_changes_both_ids(self, field: str) -> None:
+        """Changing one configuration field gives a new run and config."""
         changed = dataclasses.replace(_qtl(), **{field: self._CHANGES[field]})
         assert run_id(changed) != run_id(_qtl())
         assert config_id(changed) != config_id(_qtl())
 
-    def test_seed_changes_run_id_but_not_config_id(self) -> None:
-        """Seeds of one configuration share a `config_id` and differ in `run_id`."""
-        other = _qtl(seed=4)
+    @pytest.mark.parametrize(
+        "change", [{"seed": 4}, {"fold": 3}, {"backbone_id": "a" * ID_LENGTH}]
+    )
+    def test_seed_fold_and_backbone_change_only_the_run_id(self, change: dict) -> None:
+        """The runs of one configuration on every fold (each with its own
+        backbone) and seed share a `config_id`, the unit a study ranks, and
+        differ in `run_id`, so runs of different folds never collide."""
+        other = dataclasses.replace(_qtl(), **change)
         assert config_id(other) == config_id(_qtl())
         assert run_id(other) != run_id(_qtl())
 
@@ -192,7 +197,7 @@ class TestAnsatzAndReupload:
         """The label shows the Ansatz and re-uploading only when they are set."""
         assert label(_qtl(ansatz="other", reupload=True)) == (
             "qiskit_qtl | angle | ansatz other | reupload | 6q x 4L | lr 0.0001 "
-            "| seed 3"
+            "| fold 0 | seed 3"
         )
         assert "ansatz" not in label(_qtl())
 
@@ -200,16 +205,10 @@ class TestAnsatzAndReupload:
 class TestClassicalHead:
     """Validates the head and width fields of the classical transfer head."""
 
-    def test_server_ctl_configuration_keeps_its_id(self) -> None:
-        """The paper's head, named or not, is the head every stored CTL run
-        used; its ID is the one the full-dataset results carry."""
-        fields = {
-            "lr": 1e-4,
-            "backbone_id": "9bd3dd1a4c35",
-            "split_id": "a67d86da5bb4",
-        }
-        assert config_id(_ctl(**fields)) == "049ab9e330f5"
-        assert config_id(_ctl(head="paper", **fields)) == "049ab9e330f5"
+    def test_naming_the_paper_head_keeps_the_id(self) -> None:
+        """The paper's head, named or not, is one configuration."""
+        assert config_id(_ctl(head="paper")) == config_id(_ctl())
+        assert run_id(_ctl(head="paper")) == run_id(_ctl())
 
     def test_default_head_is_stored_as_none(self) -> None:
         """Naming the paper's head stores `None`, so one head has one ID."""
@@ -236,7 +235,7 @@ class TestClassicalHead:
     def test_label_names_a_non_default_head_and_width(self) -> None:
         """The label shows the head and the width only when they are set."""
         assert label(_ctl(head="tanh_bottleneck", hidden_features=6)) == (
-            "ctl | head tanh_bottleneck | width 6 | lr 0.0001 | seed 5"
+            "ctl | head tanh_bottleneck | width 6 | lr 0.0001 | fold 0 | seed 5"
         )
         assert "head" not in label(_ctl())
 
@@ -249,11 +248,15 @@ class TestBackbone:
         baseline = _baseline()
         assert backbone_id_of(baseline) == run_id(baseline)
 
-    def test_a_different_backbone_is_a_different_configuration(self) -> None:
-        """Training on another baseline gives another `config_id`."""
+    def test_a_different_backbone_is_a_different_run_of_one_configuration(
+        self,
+    ) -> None:
+        """Each fold selects its own backbone, so the backbone tells runs
+        apart (`run_id`) without splitting the configuration (`config_id`)."""
         first = _ctl(backbone_id=backbone_id_of(_baseline(seed=1)))
         second = _ctl(backbone_id=backbone_id_of(_baseline(seed=2)))
-        assert config_id(first) != config_id(second)
+        assert config_id(first) == config_id(second)
+        assert run_id(first) != run_id(second)
 
     def test_only_a_baseline_can_be_a_backbone(self) -> None:
         """A head spec is not a backbone."""
@@ -326,6 +329,17 @@ class TestValidation:
         with pytest.raises(ValueError, match=field):
             _qtl(**{field: None})
 
+    @pytest.mark.parametrize("make", [_baseline, _ctl, _qtl])
+    def test_every_paradigm_requires_a_fold(self, make) -> None:
+        """Every run trains and validates on one fold, baselines included."""
+        with pytest.raises(ValueError, match="fold"):
+            make(fold=None)
+
+    def test_negative_fold_is_refused(self) -> None:
+        """Folds are numbered from 0."""
+        with pytest.raises(ValueError, match="fold"):
+            _baseline(fold=-1)
+
     def test_a_string_paradigm_is_accepted(self) -> None:
         """A paradigm given as its name is converted to the enum."""
         assert _baseline(paradigm="baseline").paradigm is Paradigm.BASELINE
@@ -335,12 +349,14 @@ class TestLabel:
     """Validates the human-readable label."""
 
     def test_qtl_label(self) -> None:
-        """The label names the paradigm, embedding, size, learning rate, and
-        seed."""
-        assert label(_qtl()) == "qiskit_qtl | angle | 6q x 4L | lr 0.0001 | seed 3"
+        """The label names the paradigm, embedding, size, learning rate, fold,
+        and seed."""
+        assert label(_qtl()) == (
+            "qiskit_qtl | angle | 6q x 4L | lr 0.0001 | fold 0 | seed 3"
+        )
 
     def test_label_without_seed_for_config_legends(self) -> None:
-        """A config-level label leaves the seed out."""
+        """A config-level label leaves the fold and the seed out."""
         assert (
             label(_qtl(), include_seed=False)
             == "qiskit_qtl | angle | 6q x 4L | lr 0.0001"
@@ -352,5 +368,5 @@ class TestLabel:
 
     def test_classical_labels_have_no_quantum_part(self) -> None:
         """Baseline and CTL labels carry no qubits or ansatz."""
-        assert label(_baseline()) == "baseline | lr 0.0001 | seed 17"
-        assert label(_ctl()) == "ctl | lr 0.0001 | seed 5"
+        assert label(_baseline()) == "baseline | lr 0.0001 | fold 0 | seed 17"
+        assert label(_ctl()) == "ctl | lr 0.0001 | fold 0 | seed 5"

@@ -149,6 +149,7 @@ def build_spec(
         batch_size=DEFAULT_BATCH_SIZE,
         split_id=backbone.split_id,
         seed=seed,
+        fold=backbone.fold,
         backbone_id=run_id(backbone),
         head=head,
         hidden_features=stored_hidden_features(head, hidden_features),

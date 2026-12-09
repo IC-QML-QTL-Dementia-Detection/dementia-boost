@@ -204,6 +204,10 @@ class TestEvaluateParadigm:
             run_id(specs[0]),
             run_id(specs[1]),
         ]
+        assert [(r["seed"], r["fold"]) for r in first["individual_runs"]] == [
+            (1, 0),
+            (2, 0),
+        ]
         other = json.loads(
             Path(
                 layout.metrics_path("baseline", config_id(specs[2]), "test")

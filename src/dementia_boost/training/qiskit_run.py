@@ -55,7 +55,8 @@ def build_qiskit_qtl_spec(seed: int, backbone: RunSpec, **fields: Any) -> RunSpe
     Args:
         seed: Random seed of the run.
         backbone: Spec of the baseline run the head is built on; the head
-            inherits its split and takes its `run_id` as `backbone_id`.
+            inherits its split and fold and takes its `run_id` as
+            `backbone_id`.
         **fields: `RunSpec` fields to replace, for example `n_qubits=8` or
             `quantum_lr=1e-2`.
 
@@ -82,6 +83,7 @@ def build_qiskit_qtl_spec(seed: int, backbone: RunSpec, **fields: Any) -> RunSpe
         spsa_epsilon=DEFAULT_SPSA_EPSILON,
         split_id=backbone.split_id,
         seed=seed,
+        fold=backbone.fold,
         backbone_id=run_id(backbone),
     )
     return dataclasses.replace(reference, **fields)

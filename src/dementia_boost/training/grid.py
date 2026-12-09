@@ -56,7 +56,7 @@ from dementia_boost.training.qiskit_run import build_qiskit_qtl_spec
 
 TOP_LEVEL_KEYS: frozenset[str] = frozenset({"name", "seeds", "fixed", "grid"})
 IDENTITY_FIELDS: frozenset[str] = frozenset(
-    {"paradigm", "seed", "split_id", "backbone_id"}
+    {"paradigm", "seed", "fold", "split_id", "backbone_id"}
 )
 STUDY_FIELDS: frozenset[str] = (
     frozenset(field.name for field in dataclasses.fields(RunSpec)) - IDENTITY_FIELDS
@@ -123,7 +123,8 @@ def load_study(path: str) -> Study:
 
     Raises:
         StudyError: If the file is not valid TOML, has an unknown key, sets an
-            identity field (`paradigm`, `seed`, `split_id`, `backbone_id`),
+            identity field (`paradigm`, `seed`, `fold`, `split_id`,
+            `backbone_id`),
             has a bad name or seed range, has an empty axis, or sets a field
             both in `[fixed]` and in a `[[grid]]` table.
     """

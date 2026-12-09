@@ -118,7 +118,7 @@ class TestCountCollapsedRuns:
 def _results(
     spec: RunSpec, values: dict[int, dict[str, float]], cohort: str = "test"
 ) -> dict:
-    """Builds a results payload whose runs carry the real IDs of their seeds.
+    """Builds a results payload whose runs carry their IDs, seeds, and fold.
 
     Args:
         spec: Spec of any run of the configuration.
@@ -132,7 +132,12 @@ def _results(
         "cohort": cohort,
         "configuration": config_payload(spec),
         "individual_runs": [
-            {"run_id": run_id(dataclasses.replace(spec, seed=seed)), **metrics}
+            {
+                "run_id": run_id(dataclasses.replace(spec, seed=seed)),
+                "seed": seed,
+                "fold": spec.fold,
+                **metrics,
+            }
             for seed, metrics in values.items()
         ],
     }
@@ -147,10 +152,10 @@ def _shifted(shift: float, seeds: range = range(30)) -> dict[int, dict[str, floa
 
 
 class TestSeedsOfRuns:
-    """Validates that a run's seed is recovered from its ID and the spec."""
+    """Validates that each run's recorded seed is read back."""
 
-    def test_recovers_every_seed(self) -> None:
-        """Each run ID maps back to the seed it was hashed with."""
+    def test_reads_every_seed(self) -> None:
+        """Each run ID maps to the seed recorded next to it."""
         spec = build_spec("qiskit_qtl")
         payload = _results(spec, {3: {}, 0: {}, 57: {}})
 
@@ -159,8 +164,8 @@ class TestSeedsOfRuns:
         assert sorted(seeds.values()) == [0, 3, 57]
         assert seeds[run_id(dataclasses.replace(spec, seed=57))] == 57
 
-    def test_a_run_of_another_configuration_is_refused(self) -> None:
-        """A run ID that no seed of the configuration produces is an error."""
+    def test_a_run_without_a_recorded_seed_is_refused(self) -> None:
+        """A run written without its seed cannot be paired, so it is named."""
         payload = _results(build_spec("qiskit_qtl"), {1: {}})
         payload["individual_runs"].append({"run_id": "000000000000"})
         with pytest.raises(ValueError, match="000000000000"):
@@ -414,7 +419,8 @@ class TestPairingAssumption:
         assert first.keys() == second.keys()
         assert all(torch.equal(first[key], second[key]) for key in first)
         assert share_initial_weights(
-            build_spec("qiskit_qtl"), build_spec("qiskit_qtl", embedding="rx")
+            build_spec("qiskit_qtl").to_dict(),
+            build_spec("qiskit_qtl", embedding="rx").to_dict(),
         )
 
     def test_a_different_block_shifts_every_later_draw(self) -> None:
@@ -425,8 +431,8 @@ class TestPairingAssumption:
 
         assert not torch.equal(first["pre_net.weight"], second["pre_net.weight"])
         assert not share_initial_weights(
-            build_spec("qiskit_qtl"),
-            build_spec("qiskit_qtl", ansatz="trainable_zz"),
+            build_spec("qiskit_qtl").to_dict(),
+            build_spec("qiskit_qtl", ansatz="trainable_zz").to_dict(),
         )
 
     @pytest.mark.parametrize(
@@ -438,5 +444,5 @@ class TestPairingAssumption:
         """The paper's head and the bottleneck control, or two widths, have
         weights of other shapes, so one seed does not start them alike."""
         assert not share_initial_weights(
-            build_spec("ctl"), build_spec("ctl", **overrides)
+            build_spec("ctl").to_dict(), build_spec("ctl", **overrides).to_dict()
         )

@@ -350,18 +350,19 @@ def test_history_carries_the_spec_and_the_non_identity_extras(tmp_path: Path) ->
 def test_training_writes_the_config_file_next_to_the_histories(
     tmp_path: Path,
 ) -> None:
-    """Validates that a run records its configuration, so a person (or the run
-    listing) can see what a config directory holds."""
+    """Validates that a run records its configuration next to its fold
+    directories, so a person (or the run listing) can see what a config
+    directory holds."""
     trainer, history_path = _build_history_trainer(
         tmp_path, nn.BCEWithLogitsLoss(), eval_every=1
     )
 
     trainer.train()
 
-    config = json.loads((history_path.parent / "config.json").read_text())
+    config = json.loads((history_path.parent.parent / "config.json").read_text())
     assert config["config_id"] == config_id(trainer.spec)
     assert config["spec"]["lr_step_size"] == HISTORY_STEP_SIZE
-    assert "seed" not in config["spec"]
+    assert "seed" not in config["spec"] and "fold" not in config["spec"]
 
 
 def test_last_epoch_is_always_evaluated_without_an_extra_final_pass(
