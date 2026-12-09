@@ -1,11 +1,14 @@
-"""Deterministic patient-level splits: three cohorts, or a test cohort and folds.
+"""Deterministic patient-level split into a test cohort and cross-validation folds.
 
-`split_subjects` gives one train, validation, and test split; `split_folds`
-gives a fixed test cohort and k cross-validation folds of the other subjects,
-with the same test cohort for the same arguments. Both are pure functions of
-their arguments. They sort the subject IDs before drawing, use their own random
-generator, and never touch global RNG state, so the same input and seed give
+`split_folds` draws a fixed test cohort and deals the other subjects into k
+folds; fold i trains on every non-test subject outside fold i, validates on
+fold i, and tests on the shared test cohort. The split is a pure function of
+its arguments. It sorts the subject IDs before drawing, uses its own random
+generator, and never touches global RNG state, so the same input and seed give
 the same assignment in every process and on every machine.
+
+This module imports only the standard library, so a test can load it on its
+own in a fresh process to check the split across string hash seeds.
 """
 
 import random
@@ -13,77 +16,24 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 COHORT_NAMES = ("train", "val", "test")
+DEV_DIRECTORY = "dev"
+TEST_DIRECTORY = "test"
+DIRECTORY_NAMES = (DEV_DIRECTORY, TEST_DIRECTORY)
 
 
 @dataclass(frozen=True)
 class SubjectSplit:
-    """Subject IDs of the three cohorts, each sorted.
+    """Subject IDs of the three cohorts of one fold, each sorted.
 
     Attributes:
         train: Subjects used to fit models.
         val: Subjects used for monitoring and selection.
-        test: Subjects reported on once, never used to choose anything.
+        test: Subjects reported on, never used to choose anything.
     """
 
     train: list[str]
     val: list[str]
     test: list[str]
-
-
-def split_subjects(
-    labels: Mapping[str, int],
-    test_ratio: float = 0.3,
-    val_ratio: float = 0.2,
-    seed: int = 42,
-    manual_train: Iterable[str] = (),
-    manual_test: Iterable[str] = (),
-) -> SubjectSplit:
-    """Splits subjects into train, validation, and test cohorts.
-
-    Order of operations: manual overrides are fixed first, then the test cohort
-    is drawn from the remaining subjects, then the validation cohort is drawn
-    from the subjects that are neither test nor forced into train. Everything
-    left is train.
-
-    Both draws are stratified by class, so every cohort keeps the class balance
-    of the whole set. Per class, the test size is `round(n_class * test_ratio)`
-    counting forced test subjects; if the manual test list is already larger,
-    it is kept whole and nothing more is drawn. The validation size is
-    `round(n_class_non_test * val_ratio)`, capped at the subjects eligible for
-    it (forced-train subjects are not).
-
-    Args:
-        labels: Mapping of canonical subject ID to binary label.
-        test_ratio: Share of all subjects placed in the test cohort.
-        val_ratio: Share of the non-test subjects placed in the validation
-            cohort.
-        seed: Seed of the local generator used for both draws.
-        manual_train: Subject IDs forced into train. They never enter val.
-        manual_test: Subject IDs forced into test.
-
-    Returns:
-        The three sorted cohorts.
-
-    Raises:
-        ValueError: If an ID is in both override lists, or if a cohort ends up
-            with fewer than two classes.
-    """
-    forced_train = set(manual_train)
-    rng = random.Random(seed)
-    test = _draw_test(labels, test_ratio, rng, forced_train, set(manual_test))
-
-    non_test = [s for s in sorted(labels) if s not in test]
-    val: set[str] = set()
-    for cls in sorted(set(labels.values())):
-        members = [s for s in non_test if labels[s] == cls]
-        pool = [s for s in members if s not in forced_train]
-        val |= _draw(pool, round(len(members) * val_ratio), rng)
-
-    train = set(non_test) - val
-
-    split = SubjectSplit(sorted(train), sorted(val), sorted(test))
-    _require_both_classes(split, labels)
-    return split
 
 
 @dataclass(frozen=True)
@@ -139,12 +89,14 @@ def split_folds(
 ) -> FoldSplit:
     """Splits subjects into a fixed test cohort and k cross-validation folds.
 
-    The test cohort is drawn first, by the same code and generator state as in
-    `split_subjects`, so the same arguments give the same test cohort as the
-    three-way split. The remaining subjects that are not forced into train are
-    then dealt into the folds, class by class: each class is shuffled with the
-    same generator and dealt round-robin, the deal continuing across classes,
-    so fold sizes and each class's count per fold differ by at most one.
+    The test cohort is drawn first, per class `round(n_class * test_ratio)`
+    subjects counting forced test subjects (a larger manual test list is kept
+    whole), exactly as the earlier three-way split drew it, so the same
+    arguments give the same test cohort as before. The remaining subjects that
+    are not forced into train are then dealt into the folds, class by class:
+    each class is shuffled with the same generator and dealt round-robin, the
+    deal continuing across classes, so fold sizes and each class's count per
+    fold differ by at most one.
 
     Args:
         labels: Mapping of canonical subject ID to binary label.
@@ -270,5 +222,6 @@ def _require_both_classes(
         if len({labels[subject] for subject in cohort}) < 2:
             raise ValueError(
                 f"{where}The {name} cohort does not contain both classes "
-                f"({len(cohort)} subjects). Change the seed or the ratios."
+                f"({len(cohort)} subjects). Change the seed, the test ratio, "
+                "or the number of folds."
             )

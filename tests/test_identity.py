@@ -25,8 +25,6 @@ from dementia_boost.core.identity import (
     run_id,
     short_hash,
 )
-from dementia_boost.data.split import SubjectSplit
-from dementia_boost.data.split_manifest import compute_split_id
 
 _SPLIT_ID = "5192b1b7c0d3"
 _BACKBONE_ID = "c8375944e970"
@@ -100,11 +98,6 @@ class TestShortHash:
         """A `None` field does not change the hash, so adding an optional field
         later keeps every existing ID."""
         assert short_hash({"a": 1, "b": None}) == short_hash({"a": 1})
-
-    def test_split_id_is_unchanged_by_the_shared_helper(self) -> None:
-        """`split_id` keeps the value it had before it used `short_hash`."""
-        split = SubjectSplit(train=["a", "b"], val=["c"], test=["d"])
-        assert compute_split_id(split) == "c5288af423aa"
 
 
 class TestIdentity:
