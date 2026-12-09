@@ -212,6 +212,17 @@ class ResultsLayout:
         """
         return os.path.join(self.root, "metrics", "comparative_report.json")
 
+    def study_manifest_path(self, name: str) -> str:
+        """Returns the manifest file of a parameter study.
+
+        Args:
+            name: The study name.
+
+        Returns:
+            `<root>/studies/<name>.json`.
+        """
+        return os.path.join(self.root, "studies", f"{name}.json")
+
     def plots_dir(self, paradigm: Paradigm | str, configuration: str) -> str:
         """Returns the plot directory of one configuration.
 
