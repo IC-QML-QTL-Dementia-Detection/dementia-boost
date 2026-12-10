@@ -39,13 +39,14 @@ from dementia_boost.core.identity import (
 )
 from dementia_boost.core.layout import ResultsLayout
 
-_CONFIGURATION_FIELDS: tuple[str, ...] = tuple(
+CONFIGURATION_FIELDS: tuple[str, ...] = tuple(
     field.name
     for field in dataclasses.fields(RunSpec)
     if field.name not in RUN_ONLY_FIELDS
 )
+"""The fields that define a configuration, in `RunSpec` order."""
 
-FILTER_FIELDS: frozenset[str] = frozenset(_CONFIGURATION_FIELDS)
+FILTER_FIELDS: frozenset[str] = frozenset(CONFIGURATION_FIELDS)
 """Fields a filter can test: every field that defines a configuration."""
 
 NONE_VALUE = "none"
@@ -191,11 +192,29 @@ class ConfigurationFilter:
         configurations: The `config_id`s to keep (a study's cells), or None
             for every configuration.
         where: Field conditions from `parse_where`.
+        excluded: `config_id`s to leave out.
     """
 
     paradigms: frozenset[Paradigm] | None = None
     configurations: frozenset[str] | None = None
     where: Mapping[str, frozenset[Any]] = dataclasses.field(default_factory=dict)
+    excluded: frozenset[str] = frozenset()
+
+    def considers(self, paradigm: Paradigm | str, configuration: str) -> bool:
+        """Says whether a configuration can pass, before its spec is read.
+
+        Args:
+            paradigm: Its paradigm.
+            configuration: Its `config_id`.
+
+        Returns:
+            False if the paradigm, the study, or the exclusions rule it out.
+        """
+        return (
+            (self.paradigms is None or Paradigm(paradigm) in self.paradigms)
+            and (self.configurations is None or configuration in self.configurations)
+            and configuration not in self.excluded
+        )
 
     def accepts(self, configuration: str, spec: Mapping[str, Any]) -> bool:
         """Says whether a configuration passes the filter.
@@ -206,13 +225,11 @@ class ConfigurationFilter:
                 `configuration.spec`, which leaves unset fields out).
 
         Returns:
-            True if the paradigm and the study keep it and every condition on
-            a field its paradigm can set holds.
+            True if `considers` keeps it and every condition on a field its
+            paradigm can set holds.
         """
         paradigm = Paradigm(spec["paradigm"])
-        if self.paradigms is not None and paradigm not in self.paradigms:
-            return False
-        if self.configurations is not None and configuration not in self.configurations:
+        if not self.considers(paradigm, configuration):
             return False
         return all(
             normalize_field(name, spec.get(name)) in values
@@ -235,7 +252,7 @@ def varying_fields(specs: Collection[Mapping[str, Any]]) -> list[str]:
         The varying fields, in `RunSpec` field order.
     """
     varying = []
-    for name in _CONFIGURATION_FIELDS:
+    for name in CONFIGURATION_FIELDS:
         values = {
             normalize_field(name, spec.get(name))
             for spec in specs
@@ -305,6 +322,7 @@ def build_filter(
     paradigms: Collection[Paradigm | str] | None = None,
     study: str | None = None,
     where: Sequence[str] = (),
+    exclude: Collection[str] = (),
 ) -> ConfigurationFilter:
     """Builds a filter from command-line style arguments.
 
@@ -313,6 +331,7 @@ def build_filter(
         paradigms: The paradigms to keep, or None for every paradigm.
         study: A study name, to keep only its configurations.
         where: `field=value[,value...]` conditions (see `parse_where`).
+        exclude: `config_id`s to leave out.
 
     Returns:
         The filter.
@@ -333,4 +352,31 @@ def build_filter(
             else None
         ),
         where=parse_where(where),
+        excluded=frozenset(exclude),
     )
+
+
+def load_results(
+    layout: ResultsLayout, selection: ConfigurationFilter, cohort: str
+) -> dict[str, dict[str, Any]]:
+    """Reads the results of the selected configurations on one cohort.
+
+    Args:
+        layout: The results layout to read from.
+        selection: Which configurations to take.
+        cohort: `val` or `test`.
+
+    Returns:
+        Mapping of `config_id` to its results payload, paradigms in
+        `Paradigm` order and configurations sorted within each.
+    """
+    results: dict[str, dict[str, Any]] = {}
+    for paradigm in Paradigm:
+        for configuration in layout.configs_with_metrics(paradigm, cohort):
+            if not selection.considers(paradigm, configuration):
+                continue
+            with open(layout.metrics_path(paradigm, configuration, cohort)) as handle:
+                payload = json.load(handle)
+            if selection.accepts(configuration, payload["configuration"]["spec"]):
+                results[configuration] = payload
+    return results

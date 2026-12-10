@@ -21,6 +21,8 @@ from the same files as the report and regenerated with every evaluation.
   other patients of the same kind.
 - `spread_by_seed_and_fold`: the spread across seeds and the spread across
   folds of a metric, reported next to each other.
+- `seed_interval`: the mean of a metric over the seeds (each averaged over its
+  folds) with a t interval, the seed interval of the results table.
 - `fold_ensemble`: on test, the metrics of each seed's mean fold-model
   prediction, summarised over the seeds.
 """
@@ -31,6 +33,7 @@ from typing import Any, cast
 
 import numpy as np
 from scipy.stats import norm, rankdata, wilcoxon
+from scipy.stats import t as t_distribution
 
 CONFIDENCE: float = 0.95
 DEFAULT_RESAMPLES: int = 2_000
@@ -226,6 +229,47 @@ def spread_by_seed_and_fold(
             "fold_std": float(np.std([np.mean(v) for v in by_fold.values()])),
         }
     return spread
+
+
+def seed_interval(payload: Mapping[str, Any], metrics: Sequence[str]) -> dict[str, Any]:
+    """Estimates a configuration's mean metric with an interval over the seeds.
+
+    Each seed's metric is averaged over its folds first: every configuration
+    runs on the same folds, so the folds are a shared part of the design, and
+    the seeds are the independent replicates. The interval is the Student t
+    interval of the mean of those seed values. It measures seed noise only, on
+    these patients and folds; `bootstrap_patients` measures patient noise.
+
+    Args:
+        payload: A results payload whose runs record seed and fold.
+        metrics: Names of the metrics.
+
+    Returns:
+        `seeds` (the seeds that ran every fold) and per metric the `mean` of
+        the seed values and the `CONFIDENCE` `interval` `(low, high)`, which
+        is `(nan, nan)` with fewer than two seeds.
+
+    Raises:
+        ValueError: If a run has no recorded seed, or a seed ran a fold twice.
+    """
+    seed_values = _fold_means(payload, metrics)
+    summary: dict[str, Any] = {"seeds": len(seed_values)}
+    for metric in metrics:
+        values = np.array([seed[metric] for seed in seed_values.values()])
+        mean = float(values.mean()) if len(values) else math.nan
+        if len(values) < 2:
+            summary[metric] = {"mean": mean, "interval": (math.nan, math.nan)}
+            continue
+        half_width = float(
+            t_distribution.ppf(0.5 + CONFIDENCE / 2.0, len(values) - 1)
+            * values.std(ddof=1)
+            / math.sqrt(len(values))
+        )
+        summary[metric] = {
+            "mean": mean,
+            "interval": (mean - half_width, mean + half_width),
+        }
+    return summary
 
 
 def fold_ensemble(payload: Mapping[str, Any], metrics: Sequence[str]) -> dict[str, Any]:

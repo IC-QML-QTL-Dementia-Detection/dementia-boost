@@ -132,9 +132,9 @@ def build_comparative_report(
             f"{sorted(val_results)} versus {sorted(test_results)}."
         )
     for name, payload in test_results.items():
-        _require_cohort(name, payload, "test")
+        require_cohort(name, payload, "test")
     for name, payload in val_results.items():
-        _require_cohort(name, payload, "val")
+        require_cohort(name, payload, "val")
     for name in test_results:
         if (
             val_results[name]["configuration"]["config_id"]
@@ -275,11 +275,11 @@ def _compare_cohort(
     return comparison
 
 
-def _require_cohort(name: str, payload: Mapping[str, Any], expected: str) -> None:
+def require_cohort(name: str, payload: Mapping[str, Any], expected: str) -> None:
     """Raises if a results payload was not computed on the expected cohort.
 
     Args:
-        name: Paradigm name, for the error message.
+        name: Paradigm or configuration, for the error message.
         payload: Results payload with a `cohort` marker.
         expected: The cohort the payload must carry.
 
