@@ -29,7 +29,8 @@ with the candidates named, or selected with `--study`, `--where`, or
 `--test` is given. One table per cohort and printed metric (`--metrics`,
 default AUC-ROC), rows ordered by the validation Hodges-Lehmann estimate of the
 first; every metric is in the JSON file. `--patients` adds each candidate's
-patient-level difference with its bootstrap interval.
+patient-level difference with its bootstrap interval, and keeps the resampled
+differences in the JSON file for `visualize_study.py --comparison`.
 
     uv run scripts/metrics/compare_configurations.py --reference 317a01b743fb \\
         --study lr_search
@@ -264,6 +265,7 @@ def compare_batch(arguments: argparse.Namespace, layout: ResultsLayout) -> None:
                     n_resamples=arguments.resamples,
                     seed=arguments.bootstrap_seed,
                     other=reference,
+                    keep_resamples=True,
                 )
                 for configuration, payload in candidates.items()
             }

@@ -256,7 +256,7 @@ def seed_interval(payload: Mapping[str, Any], metrics: Sequence[str]) -> dict[st
     Raises:
         ValueError: If a run has no recorded seed, or a seed ran a fold twice.
     """
-    seed_values = _fold_means(payload, metrics)
+    seed_values = seed_means(payload, metrics)
     summary: dict[str, Any] = {"seeds": len(seed_values)}
     for metric in metrics:
         values = np.array([seed[metric] for seed in seed_values.values()])
@@ -447,8 +447,8 @@ def compare_paired(
             "The configurations cover different folds: "
             f"{sorted(first_folds, key=str)} and {sorted(second_folds, key=str)}."
         )
-    first_seeds = _fold_means(first, metrics)
-    second_seeds = _fold_means(second, metrics)
+    first_seeds = seed_means(first, metrics)
+    second_seeds = seed_means(second, metrics)
     shared = sorted(set(first_seeds) & set(second_seeds))
     if not shared:
         raise ValueError("The two configurations share no seed to pair.")
@@ -733,6 +733,7 @@ def bootstrap_patients(
     n_resamples: int = DEFAULT_RESAMPLES,
     seed: int = 0,
     other: Mapping[str, Any] | None = None,
+    keep_resamples: bool = False,
 ) -> dict[str, Any]:
     """Measures patient-level metrics and their spread over patients.
 
@@ -752,6 +753,8 @@ def bootstrap_patients(
         seed: Seed of the resampling, so intervals are reproducible.
         other: Optional results payload of a second configuration, scored on
             the same patients.
+        keep_resamples: Whether each `difference` entry also lists its value
+            on every resample (`resamples`), for a figure of the distribution.
 
     Returns:
         `patients` and `resamples` (the counts), `first` (per metric, `value`
@@ -797,23 +800,26 @@ def bootstrap_patients(
             for metric in metrics
         }
     if other is not None:
-        summary["difference"] = {
-            metric: {
+        summary["difference"] = {}
+        for metric in metrics:
+            resampled = distributions["first"][metric] - distributions["second"][metric]
+            summary["difference"][metric] = {
                 "value": summary["first"][metric]["value"]
                 - summary["second"][metric]["value"],
-                "interval": _interval(
-                    distributions["first"][metric] - distributions["second"][metric]
-                ),
+                "interval": _interval(resampled),
             }
-            for metric in metrics
-        }
+            if keep_resamples:
+                summary["difference"][metric]["resamples"] = resampled.tolist()
     return summary
 
 
-def _fold_means(
+def seed_means(
     payload: Mapping[str, Any], metrics: Sequence[str]
 ) -> dict[int, dict[str, float]]:
     """Averages each complete seed's metrics over its folds.
+
+    These are the values the seed interval and the paired comparison are
+    computed from, one per seed.
 
     Args:
         payload: A results payload whose runs record seed and fold.
