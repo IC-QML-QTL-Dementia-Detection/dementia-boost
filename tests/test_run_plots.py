@@ -22,6 +22,7 @@ from conftest import build_spec
 
 from dementia_boost.core.identity import Paradigm, RunSpec, config_id, run_id
 from dementia_boost.core.layout import ResultsLayout
+from dementia_boost.telemetry.catalog import ConfigurationFilter, parse_where
 from dementia_boost.telemetry.metrics import (
     EpochRecord,
     MetricsAnalyzer,
@@ -277,6 +278,32 @@ class TestPlotMetricComparisons:
         assert all(len(labels) == 1 for labels in drawn.values())
         assert all("qiskit_qtl" in labels[0] for labels in drawn.values())
         assert [len(call.args[0]) for call in calls] == [1, 1]
+
+    def test_a_selection_draws_its_configurations_named_by_what_varies(
+        self, tmp_path: Path, calls: list[_Call]
+    ) -> None:
+        """A filter on the qubits keeps CTL (which has none) and one of two
+        Qiskit configurations, each named only by the fields that vary."""
+        layout = ResultsLayout(str(tmp_path))
+        for paradigm, fields in (
+            ("qiskit_qtl", {"n_qubits": 4}),
+            ("qiskit_qtl", {"n_qubits": 6}),
+            ("ctl", {}),
+        ):
+            _write_results(
+                layout,
+                build_spec(paradigm, seed=1, **fields),
+                build_spec(paradigm, seed=2, **fields),
+            )
+        selection = ConfigurationFilter(where=parse_where(["n_qubits=4"]))
+
+        drawn = plot_metric_comparisons(layout, selection=selection)
+
+        assert {cohort: sorted(labels) for cohort, labels in drawn.items()} == {
+            "test": ["ctl", "qiskit_qtl"],
+            "val": ["ctl", "qiskit_qtl"],
+        }
+        assert [sorted(call.args[0]) for call in calls] == [["ctl", "qiskit_qtl"]] * 2
 
     def test_unknown_excluded_configuration_is_refused(self, tmp_path: Path) -> None:
         """A mistyped ID fails instead of drawing the figure with everything."""

@@ -21,6 +21,7 @@ reference paradigms stay in a comparison; restrict the paradigm to leave them
 out.
 """
 
+import argparse
 import dataclasses
 import json
 import os
@@ -317,6 +318,37 @@ def compact_labels(configurations: Mapping[str, Mapping[str, Any]]) -> dict[str,
     }
 
 
+def add_selection_arguments(
+    parser: argparse.ArgumentParser, paradigms: bool = False
+) -> None:
+    """Adds `--study` and the repeatable `--where` to a script's arguments.
+
+    Args:
+        parser: The script's parser; `build_filter` takes the parsed
+            `study`, `where`, and `paradigm`.
+        paradigms: Whether to add a repeatable `--paradigm` too.
+    """
+    if paradigms:
+        parser.add_argument(
+            "--paradigm",
+            action="append",
+            choices=[paradigm.value for paradigm in Paradigm],
+            help="only this paradigm (repeatable)",
+        )
+    parser.add_argument(
+        "--study", metavar="NAME", help="only the configurations of this study"
+    )
+    parser.add_argument(
+        "--where",
+        action="append",
+        default=[],
+        metavar="FIELD=VALUE[,VALUE...]",
+        help="only configurations whose field has one of the values (none for "
+        "an unset field); repeatable, every condition must hold; a field a "
+        "paradigm cannot set leaves that paradigm unfiltered",
+    )
+
+
 def build_filter(
     layout: ResultsLayout,
     paradigms: Collection[Paradigm | str] | None = None,
@@ -353,6 +385,36 @@ def build_filter(
         ),
         where=parse_where(where),
         excluded=frozenset(exclude),
+    )
+
+
+def selected_configurations(
+    layout: ResultsLayout,
+    paradigm: Paradigm | str,
+    cohort: str,
+    selection: ConfigurationFilter | None = None,
+) -> list[str]:
+    """Lists the configurations of a paradigm with results that pass a filter.
+
+    Args:
+        layout: The results layout to read from.
+        paradigm: The paradigm.
+        cohort: `val` or `test`, the results that must exist.
+        selection: Which configurations to take; None takes every one.
+
+    Returns:
+        The sorted `config_id`s.
+    """
+    available = layout.configs_with_metrics(paradigm, cohort)
+    if selection is None:
+        return available
+    paradigms = frozenset({Paradigm(paradigm)})
+    if selection.paradigms is not None:
+        paradigms &= selection.paradigms
+    return list(
+        load_results(
+            layout, dataclasses.replace(selection, paradigms=paradigms), cohort
+        )
     )
 
 

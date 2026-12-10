@@ -16,6 +16,10 @@ from typing import Any
 
 from dementia_boost.core.identity import Paradigm
 from dementia_boost.core.layout import ResultsLayout
+from dementia_boost.telemetry.catalog import (
+    ConfigurationFilter,
+    selected_configurations,
+)
 from dementia_boost.telemetry.selection import select_best_run
 from dementia_boost.telemetry.statistics import (
     count_collapsed_runs,
@@ -50,17 +54,23 @@ def calculate_percentage_delta(base: float, new: float) -> float:
 
 
 def resolve_configuration(
-    layout: ResultsLayout, paradigm: Paradigm | str, requested: str | None = None
+    layout: ResultsLayout,
+    paradigm: Paradigm | str,
+    requested: str | None = None,
+    selection: ConfigurationFilter | None = None,
 ) -> str | None:
     """Chooses the configuration a paradigm contributes to a report.
 
-    Only configurations evaluated on both validation and test can be reported.
+    Only configurations evaluated on both validation and test, and kept by the
+    selection, can be reported.
 
     Args:
         layout: The results layout to look in.
         paradigm: The paradigm.
         requested: An explicit `config_id`. Required when the paradigm has
             several reportable configurations.
+        selection: A filter (study, field conditions) that narrows the
+            reportable configurations, for example to the one left unnamed.
 
     Returns:
         The `config_id` to use, or None if the paradigm has nothing to report.
@@ -70,7 +80,7 @@ def resolve_configuration(
             several reportable configurations and none was requested.
     """
     reportable = sorted(
-        set(layout.configs_with_metrics(paradigm, "val"))
+        set(selected_configurations(layout, paradigm, "val", selection))
         & set(layout.configs_with_metrics(paradigm, "test"))
     )
     if requested is not None:

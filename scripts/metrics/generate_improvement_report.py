@@ -11,6 +11,10 @@ metrics, and paradigms trained on different splits are refused.
 
 Each paradigm contributes one configuration: the only one with results, or the
 one named with `--config <paradigm>=<config_id>` when there are several.
+`--study NAME` and `--where field=value[,value...]` narrow the candidates
+instead, for example `--where quantum_lr=none` for the reference Qiskit sweep;
+a condition on a field a paradigm cannot set (such as `ansatz` for CTL) leaves
+that paradigm's configurations as they are.
 """
 
 import argparse
@@ -20,6 +24,7 @@ import sys
 
 from dementia_boost.core.identity import Paradigm
 from dementia_boost.core.layout import ResultsLayout
+from dementia_boost.telemetry.catalog import add_selection_arguments, build_filter
 from dementia_boost.telemetry.logger import setup_logger
 from dementia_boost.telemetry.report import (
     build_comparative_report,
@@ -62,6 +67,7 @@ def main() -> None:
         metavar="PARADIGM=CONFIG_ID",
         help="Configuration to report for a paradigm with several (repeatable).",
     )
+    add_selection_arguments(parser)
     parser.add_argument(
         "--output",
         default=None,
@@ -77,9 +83,10 @@ def main() -> None:
 
     try:
         requested = parse_requested(arguments.config)
+        selection = build_filter(layout, study=arguments.study, where=arguments.where)
         for paradigm in Paradigm:
             configuration = resolve_configuration(
-                layout, paradigm, requested.get(paradigm.value)
+                layout, paradigm, requested.get(paradigm.value), selection
             )
             if configuration is None:
                 if paradigm in REQUIRED_PARADIGMS:
@@ -92,7 +99,7 @@ def main() -> None:
                     store[paradigm.value] = json.load(file)
 
         report = build_comparative_report(test_results, val_results)
-    except ValueError as error:
+    except (FileNotFoundError, ValueError) as error:
         logger.error(f"Cannot build the report: {error}")
         sys.exit(1)
 

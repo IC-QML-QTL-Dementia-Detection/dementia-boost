@@ -6,11 +6,15 @@ Regression coverage
   chosen on the same cohort they were reported on.
 """
 
+import json
 from pathlib import Path
 
 import pytest
+from conftest import build_spec
 
-from dementia_boost.core.layout import ResultsLayout
+from dementia_boost.core.identity import config_id
+from dementia_boost.core.layout import ResultsLayout, config_payload
+from dementia_boost.telemetry.catalog import ConfigurationFilter, parse_where
 from dementia_boost.telemetry.report import (
     build_comparative_report,
     calculate_percentage_delta,
@@ -389,6 +393,27 @@ class TestResolveConfiguration:
 
         with pytest.raises(ValueError, match="zzz"):
             resolve_configuration(layout, "qiskit_qtl", "zzz")
+
+    def test_a_filter_picks_the_configuration_and_spares_the_references(
+        self, tmp_path: Path
+    ) -> None:
+        """`--where quantum_lr=none` leaves one Qiskit configuration of two,
+        and CTL, which cannot set the rate, keeps its own."""
+        layout = ResultsLayout(str(tmp_path))
+        reference = build_spec("qiskit_qtl")
+        searched = build_spec("qiskit_qtl", quantum_lr=0.01)
+        ctl = build_spec("ctl")
+        for spec in (reference, searched, ctl):
+            for cohort in ("val", "test"):
+                path = Path(layout.metrics_path(spec.paradigm, config_id(spec), cohort))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps({"configuration": config_payload(spec)}))
+        selection = ConfigurationFilter(where=parse_where(["quantum_lr=none"]))
+
+        assert resolve_configuration(layout, "qiskit_qtl", None, selection) == (
+            config_id(reference)
+        )
+        assert resolve_configuration(layout, "ctl", None, selection) == config_id(ctl)
 
 
 def test_percentage_delta_is_zero_for_a_zero_base() -> None:

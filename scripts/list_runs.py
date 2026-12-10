@@ -24,7 +24,7 @@ import sys
 
 from dementia_boost.core.identity import Paradigm, config_id
 from dementia_boost.core.layout import ResultsLayout
-from dementia_boost.telemetry.catalog import build_filter
+from dementia_boost.telemetry.catalog import add_selection_arguments, build_filter
 from dementia_boost.telemetry.run_listing import load_runs
 from dementia_boost.telemetry.run_table import (
     configuration_rows,
@@ -69,16 +69,7 @@ def main() -> None:
     parser.add_argument(
         "--find", metavar="PREFIX", help="look up a config or run ID by prefix"
     )
-    parser.add_argument(
-        "--study", metavar="NAME", help="only the configurations of this study"
-    )
-    parser.add_argument(
-        "--where",
-        action="append",
-        default=[],
-        metavar="FIELD=VALUE[,VALUE...]",
-        help="only configurations whose field has one of the values (repeatable)",
-    )
+    add_selection_arguments(parser)
     parser.add_argument("--csv", metavar="PATH", help="also write the table to CSV")
     arguments = parser.parse_args()
 

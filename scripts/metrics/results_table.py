@@ -27,10 +27,10 @@ import argparse
 import os
 import sys
 
-from dementia_boost.core.identity import Paradigm
 from dementia_boost.core.layout import ResultsLayout
 from dementia_boost.models.weight_counts import weight_counts
 from dementia_boost.telemetry.catalog import (
+    add_selection_arguments,
     build_filter,
     load_results,
     study_configurations,
@@ -50,20 +50,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument(
-        "--paradigm",
-        action="append",
-        choices=[paradigm.value for paradigm in Paradigm],
-        help="only this paradigm (repeatable)",
-    )
-    parser.add_argument("--study", metavar="NAME", help="only this study's cells")
-    parser.add_argument(
-        "--where",
-        action="append",
-        default=[],
-        metavar="FIELD=VALUE[,VALUE...]",
-        help="only configurations whose field has one of the values (repeatable)",
-    )
+    add_selection_arguments(parser, paradigms=True)
     parser.add_argument(
         "--exclude", nargs="+", default=[], metavar="CONFIG_ID", help="leave out"
     )
