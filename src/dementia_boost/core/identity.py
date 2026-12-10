@@ -15,7 +15,7 @@ optional field later does not change any existing ID.
 import hashlib
 import json
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from enum import StrEnum
 from typing import Any
 
@@ -79,6 +79,51 @@ _FORBIDDEN: dict[Paradigm, tuple[str, ...]] = {
     Paradigm.QISKIT_QTL: _CLASSICAL_HEAD_FIELDS,
 }
 _FLOAT_FIELDS = ("lr", "lr_gamma", "quantum_lr", "spsa_epsilon")
+
+
+def normalize_field(name: str, value: Any) -> Any:
+    """Gives a spec field's value the form the spec stores.
+
+    The paradigm becomes a `Paradigm`, the base paper's Ansatz and classical
+    head and "no re-uploading" become `None`, and the float fields become
+    floats, so one configuration has one form. `RunSpec` stores every field in
+    this form, and code that compares a value with a stored spec (a filter, for
+    example) normalises it the same way.
+
+    Args:
+        name: The field name.
+        value: The value as given.
+
+    Returns:
+        The stored form of the value.
+    """
+    if value is None:
+        return None
+    if name == "paradigm":
+        return Paradigm(value)
+    if (
+        (name == "ansatz" and value == DEFAULT_BLOCK)
+        or (name == "head" and value == DEFAULT_CLASSICAL_HEAD)
+        or (name == "reupload" and value is False)
+    ):
+        return None
+    if name in _FLOAT_FIELDS:
+        return float(value)
+    return value
+
+
+def uses_field(paradigm: Paradigm | str, name: str) -> bool:
+    """Says whether a paradigm's specs can set a field.
+
+    Args:
+        paradigm: The paradigm.
+        name: The field name.
+
+    Returns:
+        False for a field the paradigm forbids (for example `ansatz` for a
+        classical head), True otherwise.
+    """
+    return name not in _FORBIDDEN[Paradigm(paradigm)]
 
 
 def short_hash(payload: Mapping[str, Any]) -> str:
@@ -176,17 +221,9 @@ class RunSpec:
             ValueError: If a field the paradigm needs is `None`, or a field it
                 does not use is set.
         """
-        object.__setattr__(self, "paradigm", Paradigm(self.paradigm))
-        if self.ansatz == DEFAULT_BLOCK:
-            object.__setattr__(self, "ansatz", None)
-        if self.reupload is False:
-            object.__setattr__(self, "reupload", None)
-        if self.head == DEFAULT_CLASSICAL_HEAD:
-            object.__setattr__(self, "head", None)
-        for name in _FLOAT_FIELDS:
-            value = getattr(self, name)
-            if value is not None:
-                object.__setattr__(self, name, float(value))
+        for spec_field in fields(self):
+            name = spec_field.name
+            object.__setattr__(self, name, normalize_field(name, getattr(self, name)))
 
         paradigm = self.paradigm.value
         for name in _REQUIRED[self.paradigm]:
@@ -299,24 +336,74 @@ def label(spec: RunSpec, include_seed: bool = True) -> str:
     Returns:
         For example `qiskit_qtl | angle | 6q x 4L | lr 0.0001 | fold 2 | seed 3`.
     """
-    parts = [spec.paradigm.value]
-    if spec.head is not None:
-        parts.append(f"head {spec.head}")
-    if spec.hidden_features is not None:
-        parts.append(f"width {spec.hidden_features}")
-    if spec.embedding is not None:
-        parts.append(spec.embedding)
-    if spec.ansatz is not None:
-        parts.append(f"ansatz {spec.ansatz}")
-    if spec.reupload:
-        parts.append("reupload")
+    parts = [field_token("paradigm", spec.paradigm)]
+    for name in ("head", "hidden_features", "embedding", "ansatz", "reupload"):
+        if getattr(spec, name) is not None:
+            parts.append(field_token(name, getattr(spec, name)))
     if spec.n_qubits is not None:
-        parts.append(f"{spec.n_qubits}q x {spec.n_layers}L")
-    parts.append(f"lr {spec.lr:g}")
+        parts.append(
+            f"{field_token('n_qubits', spec.n_qubits)} x "
+            f"{field_token('n_layers', spec.n_layers)}"
+        )
+    parts.append(field_token("lr", spec.lr))
     if spec.quantum_lr is not None:
-        parts.append(f"qlr {spec.quantum_lr:g}")
+        parts.append(field_token("quantum_lr", spec.quantum_lr))
     if include_seed:
         if spec.fold is not None:
-            parts.append(f"fold {spec.fold}")
-        parts.append(f"seed {spec.seed}")
+            parts.append(field_token("fold", spec.fold))
+        parts.append(field_token("seed", spec.seed))
     return " | ".join(parts)
+
+
+_TOKEN_FORMATS: dict[str, str] = {
+    "head": "head {}",
+    "hidden_features": "width {}",
+    "ansatz": "ansatz {}",
+    "n_qubits": "{}q",
+    "n_layers": "{}L",
+    "fold": "fold {}",
+    "seed": "seed {}",
+}
+_FLOAT_TOKEN_NAMES: dict[str, str] = {
+    "lr": "lr",
+    "lr_gamma": "gamma",
+    "quantum_lr": "qlr",
+    "spsa_epsilon": "spsa eps",
+}
+_UNSET_TOKENS: dict[str, str] = {
+    "head": f"head {DEFAULT_CLASSICAL_HEAD}",
+    "hidden_features": "default width",
+    "ansatz": f"ansatz {DEFAULT_BLOCK}",
+    "reupload": "no reupload",
+    "quantum_lr": "qlr = lr",
+}
+
+
+def field_token(name: str, value: Any) -> str:
+    """Renders one field of a spec for a label.
+
+    `label` joins the tokens of the fields that are set; a label that names
+    only the fields varying within a selection also renders the unset ones,
+    which stand for a default (`ansatz paper`, `no reupload`).
+
+    Args:
+        name: The field name.
+        value: The field's value, in the form the spec stores
+            (`normalize_field`).
+
+    Returns:
+        For example `ansatz trainable_zz`, `6q`, `qlr 0.01`, or `reupload`.
+    """
+    if value is None:
+        return _UNSET_TOKENS.get(name, f"{name} none")
+    if name == "paradigm":
+        return Paradigm(value).value
+    if name == "reupload":
+        return "reupload" if value else _UNSET_TOKENS[name]
+    if name in _FLOAT_TOKEN_NAMES:
+        return f"{_FLOAT_TOKEN_NAMES[name]} {value:g}"
+    if name in _TOKEN_FORMATS:
+        return _TOKEN_FORMATS[name].format(value)
+    if name == "embedding":
+        return str(value)
+    return f"{name} {value}"

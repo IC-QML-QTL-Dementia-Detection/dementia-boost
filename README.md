@@ -203,6 +203,7 @@ uv run scripts/list_runs.py --runs             # one row per run, with its fold 
 uv run scripts/list_runs.py --paradigm ctl     # one paradigm only
 uv run scripts/list_runs.py --find dc658242    # full spec and files of an ID prefix
 uv run scripts/list_runs.py --runs --csv runs.csv
+uv run scripts/list_runs.py --study lr_search --where n_qubits=4,6   # filter by study and field
 ```
 
 ### 4. Parameter Studies
@@ -246,7 +247,13 @@ A parameter study trains many configurations of the Qiskit head, for example a r
 
 4. **Restart after an interruption** with the same command and the same `i/k`: finished runs are skipped, and a run that was interrupted is trained again from the start. Shards running at the same time must all use the same k, and two studies that share configurations should not run at the same time (the dry run lists them).
 
-5. **Evaluate and compare** with the usual tools: `evaluate_qiskit_qtl.py` evaluates every configuration, `uv run scripts/list_runs.py --paradigm qiskit_qtl` shows them, and `compare_configurations.py` compares two of them. The configurations of a study, with the values each cell varies, its folds, and each fold's backbone, are listed in `data/results/studies/<name>.json`, written when the study starts.
+5. **Evaluate and compare.** `evaluate_qiskit_qtl.py` evaluates every configuration. The configurations of a study, with the values each cell varies, its folds, and each fold's backbone, are listed in `data/results/studies/<name>.json`, written when the study starts, and every analysis tool takes `--study <name>` to read only those (section 5): `results_table.py` ranks the cells on validation, `compare_configurations.py --reference <config_id>` compares every cell with one reference, and `visualize_study.py` draws the study figures.
+
+   ```bash
+   uv run scripts/metrics/results_table.py --study lr_search
+   uv run scripts/metrics/compare_configurations.py --reference <config_id> --study lr_search
+   uv run scripts/viz/visualize_study.py --study lr_search
+   ```
 
 A study file belongs to its results: changing a study file, or running it after the backbones were selected again, under the same name is refused, so give a changed study a new name.
 
@@ -260,11 +267,20 @@ uv run scripts/metrics/evaluate_qiskit_qtl.py
 uv run scripts/metrics/evaluate_qiskit_qtl.py --config <config_id>   # one configuration only
 
 # Comparative report: mean and std over every fold and seed on test, then
-# validation, with the spread across seeds and across folds, the run selected on
-# validation, and on test the per-seed ensemble of the fold models. A paradigm
-# with several configurations needs --config.
+# validation, with the spread across seeds and across folds, the seed selected
+# on validation (best fold-averaged AUC-ROC, then F1, then lowest log loss)
+# scored on test as the ensemble of its fold models, and the per-seed ensemble
+# over every seed. A paradigm with several configurations needs --config, or a
+# --study / --where that leaves one.
 uv run scripts/metrics/generate_improvement_report.py
 uv run scripts/metrics/generate_improvement_report.py --config qiskit_qtl=<config_id> --output <file>
+
+# Many configurations in one table, ranked on validation: per metric the mean
+# over seeds (each averaged over its folds) with its 95% t interval, the seed
+# and fold spreads, collapsed-run counts, and circuit and trainable weight
+# counts; --test adds the test columns (never a sort key)
+uv run scripts/metrics/results_table.py --study lr_search
+uv run scripts/metrics/results_table.py --paradigm qiskit_qtl --where ansatz=paper --test --csv table.csv
 
 # Two configurations seed by seed, each seed averaged over its folds: wins,
 # Hodges-Lehmann estimate with interval, Wilcoxon p-values (raw and
@@ -273,7 +289,13 @@ uv run scripts/metrics/generate_improvement_report.py --config qiskit_qtl=<confi
 uv run scripts/metrics/compare_configurations.py <config_id> <other_config_id>
 uv run scripts/metrics/compare_configurations.py <config_id> <other_config_id> --patients
 
-# Per configuration: metric distributions, ROC curves, confusion matrix
+# Every selected configuration against one reference, on validation (--test adds
+# test), Holm-adjusted over every (configuration, metric) test of a cohort;
+# writes data/results/metrics/comparisons/<reference>_reference.json
+uv run scripts/metrics/compare_configurations.py --reference <config_id> --study lr_search --metrics auc f1_score
+
+# Per configuration: metric distributions, ROC curves, and the ROC curve and
+# confusion matrix of the seed selected on validation (its fold ensemble)
 uv run scripts/viz/visualize_baselines.py
 uv run scripts/viz/visualize_ctl.py
 uv run scripts/viz/visualize_qiskit_qtl.py
@@ -281,15 +303,31 @@ uv run scripts/viz/visualize_qiskit_qtl.py
 # Loss curves from the histories, and the metrics of all configurations side by side
 uv run scripts/viz/visualize_loss.py
 uv run scripts/viz/visualize_comparison.py
+
+# Study figures, on validation (--test adds test): heatmap over qubits and
+# layers, the metric against the circuit learning rate and weight count, and
+# each Ansatz with and without re-uploading, with every seed's value
+uv run scripts/viz/visualize_study.py --study lr_search
+
+# Figures of a comparison against a reference: every seed's paired difference,
+# and with --patients the bootstrap distribution of the patient-level difference
+uv run scripts/viz/visualize_study.py --comparison data/results/metrics/comparisons/<reference>_reference.json
 ```
 
 A configuration's results are over every fold and seed. The test numbers come in two forms: the mean over the fold models (each fold's model scored on the test cohort), and the ensemble, where each seed's fold models average their test probabilities and the metric is computed per seed. On validation, each fold's runs are scored on that fold's patients, so the patient-level comparison pools the folds: every dev patient counts once, from the fold that validated it.
 
+Intervals over seeds treat the seeds as the replicates: each seed is first averaged over its folds, because the folds share their training patients and every configuration sees the same folds. They measure seed noise on these patients; the patient bootstrap (`--patients`) measures patient noise. Choose among configurations on validation and look at test only for the ones you keep.
+
+Choosing configurations (`list_runs.py`, the report, the table, the comparison, and every figure script):
+
+- `--study <name>`: the configurations of a study.
+- `--where field=value[,value...]` (repeatable): fields of the run specification, for example `--where ansatz=paper,trainable_zz --where reupload=true`; values are matched as the specification stores them (`--where quantum_lr=1e-2` matches `0.01`). A condition on a field a paradigm cannot set, such as `ansatz` for the baseline, leaves that paradigm unfiltered; `--paradigm` restricts the paradigms (table, comparison, and the comparison and loss figures).
+
 Options of the figure scripts:
 
-- `--production` (comparison and loss): short presentation names, set in `src/dementia_boost/viz/display_names.py`, written as `*_production.png`.
+- `--production` (comparison and loss): short presentation names, set in `src/dementia_boost/viz/display_names.py`, written as `*_production.png`. Two configurations with the same name are told apart by the fields that differ between them. Without it, legends name each configuration by the fields that vary within the drawn selection.
 - `--svg`, `--pdf` (all): also write the figures as vector files next to the PNGs (the loss script only for its comparison).
-- `--exclude <config_id> ...` (comparison and loss): leave configurations out; the figures keep their names.
+- `--exclude <config_id> ...` (comparison, loss, and study): leave configurations out; the figures keep their names.
 
 ### 6. Circuit Diagnostic (no training)
 

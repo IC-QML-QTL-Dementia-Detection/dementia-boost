@@ -12,7 +12,7 @@ Regression coverage
   best test accuracy and AUC, so a run was chosen on the test cohort.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -22,8 +22,10 @@ from conftest import build_spec
 
 from dementia_boost.core.identity import Paradigm, RunSpec, config_id, run_id
 from dementia_boost.core.layout import ResultsLayout
+from dementia_boost.telemetry.catalog import ConfigurationFilter, parse_where
 from dementia_boost.telemetry.metrics import (
     EpochRecord,
+    EvaluationResult,
     MetricsAnalyzer,
     TrainingHistory,
 )
@@ -104,16 +106,15 @@ def _of(calls: list[_Call], method: str) -> list[_Call]:
 
 def _write_results(layout: ResultsLayout, spec_a: RunSpec, spec_b: RunSpec) -> None:
     """Writes results where run A is best on test and run B is best on validation."""
-    metrics = MetricsAnalyzer.calculate_metrics
+
+    def metrics(spec: RunSpec, probabilities: np.ndarray) -> EvaluationResult:
+        """Scores a run, recording its seed and fold as the evaluation does."""
+        result = MetricsAnalyzer.calculate_metrics(run_id(spec), _LABELS, probabilities)
+        return replace(result, seed=spec.seed, fold=spec.fold)
+
     results = {
-        "val": [
-            metrics(run_id(spec_a), _LABELS, _WORSE_THAN_CHANCE),
-            metrics(run_id(spec_b), _LABELS, _PERFECT),
-        ],
-        "test": [
-            metrics(run_id(spec_a), _LABELS, _PERFECT),
-            metrics(run_id(spec_b), _LABELS, _WORSE_THAN_CHANCE),
-        ],
+        "val": [metrics(spec_a, _WORSE_THAN_CHANCE), metrics(spec_b, _PERFECT)],
+        "test": [metrics(spec_a, _PERFECT), metrics(spec_b, _WORSE_THAN_CHANCE)],
     }
     save_configuration_results(layout, spec_a, results)
 
@@ -121,12 +122,13 @@ def _write_results(layout: ResultsLayout, spec_a: RunSpec, spec_b: RunSpec) -> N
 class TestPlotParadigm:
     """Validates the plots requested for each configuration of a paradigm."""
 
-    def test_isolated_plots_show_the_run_selected_on_validation(
+    def test_isolated_plots_show_the_seed_selected_on_validation(
         self, tmp_path: Path, calls: list[_Call]
     ) -> None:
         """Every plot of the configuration is drawn from its test results into
         its plot directory, with the requested formats. The isolated plots show
-        run B, the best on validation, not run A, the best on test."""
+        seed 2 (run B), the best on validation, not seed 1 (run A), the best on
+        test."""
         layout = ResultsLayout(str(tmp_path))
         spec_a = build_spec("qiskit_qtl", seed=1)
         spec_b = build_spec("qiskit_qtl", seed=2)
@@ -148,7 +150,7 @@ class TestPlotParadigm:
         )
         for method in ("plot_isolated_roc", "plot_confusion_matrix"):
             (call,) = _of(calls, method)
-            assert call.kwargs["run_id"] == run_id(spec_b)
+            assert call.kwargs["seed"] == spec_b.seed
 
     def test_nothing_to_plot_returns_nothing(
         self, tmp_path: Path, calls: list[_Call]
@@ -277,6 +279,32 @@ class TestPlotMetricComparisons:
         assert all(len(labels) == 1 for labels in drawn.values())
         assert all("qiskit_qtl" in labels[0] for labels in drawn.values())
         assert [len(call.args[0]) for call in calls] == [1, 1]
+
+    def test_a_selection_draws_its_configurations_named_by_what_varies(
+        self, tmp_path: Path, calls: list[_Call]
+    ) -> None:
+        """A filter on the qubits keeps CTL (which has none) and one of two
+        Qiskit configurations, each named only by the fields that vary."""
+        layout = ResultsLayout(str(tmp_path))
+        for paradigm, fields in (
+            ("qiskit_qtl", {"n_qubits": 4}),
+            ("qiskit_qtl", {"n_qubits": 6}),
+            ("ctl", {}),
+        ):
+            _write_results(
+                layout,
+                build_spec(paradigm, seed=1, **fields),
+                build_spec(paradigm, seed=2, **fields),
+            )
+        selection = ConfigurationFilter(where=parse_where(["n_qubits=4"]))
+
+        drawn = plot_metric_comparisons(layout, selection=selection)
+
+        assert {cohort: sorted(labels) for cohort, labels in drawn.items()} == {
+            "test": ["ctl", "qiskit_qtl"],
+            "val": ["ctl", "qiskit_qtl"],
+        }
+        assert [sorted(call.args[0]) for call in calls] == [["ctl", "qiskit_qtl"]] * 2
 
     def test_unknown_excluded_configuration_is_refused(self, tmp_path: Path) -> None:
         """A mistyped ID fails instead of drawing the figure with everything."""

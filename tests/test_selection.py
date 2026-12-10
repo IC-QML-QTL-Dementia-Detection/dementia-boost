@@ -5,6 +5,8 @@ Regression coverage
 - The best baseline backbone was chosen by test accuracy, and the same test
   cohort was then used to report every downstream result, which inflates them.
 - The selection function was copied into three training scripts.
+- The reported seed was the one holding the single best run, which favours a
+  seed that was lucky on one fold over one that is good on all of them.
 """
 
 import json
@@ -19,6 +21,7 @@ from dementia_boost.telemetry.metrics import MetricsAnalyzer, TrainingHistory
 from dementia_boost.telemetry.selection import (
     select_backbone,
     select_best_run,
+    select_best_seed,
     select_best_validation_run,
 )
 
@@ -80,6 +83,32 @@ class TestSelectBestRun:
         """Selecting from nothing is an error."""
         with pytest.raises(ValueError):
             select_best_run([])
+
+
+class TestSelectBestSeed:
+    """Validates that seeds are ranked on their fold-averaged validation metrics."""
+
+    def test_the_steady_seed_beats_the_one_with_the_best_single_run(self) -> None:
+        """Seed 0 has the best run (0.95) but averages 0.675; seed 1 averages 0.8."""
+        runs = [
+            _run("s0f0", 0.95, seed=0, fold=0),
+            _run("s0f1", 0.40, seed=0, fold=1),
+            _run("s1f0", 0.80, seed=1, fold=0),
+            _run("s1f1", 0.80, seed=1, fold=1),
+        ]
+        payload = {"cohort": "val", "individual_runs": runs}
+
+        assert select_best_run(runs) == "s0f0"
+        assert select_best_seed(payload) == 1
+
+    def test_test_results_are_refused(self) -> None:
+        """Selecting a seed on the test cohort is an error."""
+        payload = {
+            "cohort": "test",
+            "individual_runs": [_run("a", 0.8, seed=0, fold=0)],
+        }
+        with pytest.raises(ValueError, match="validation"):
+            select_best_seed(payload)
 
 
 class TestSelectBestValidationRun:

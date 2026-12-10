@@ -3,10 +3,11 @@
 The report leads with the mean and standard deviation of every metric over the
 runs of a paradigm's configuration (every fold and seed), measured on the test
 cohort, with the spread across seeds and across folds next to them, the test
-metrics of the run that was selected on validation, and the per-seed ensemble
-of the fold models. The same statistics are also given for the validation
-cohort, which is the development cohort: it selects each fold's backbone and
-monitors training. No run is chosen on test metrics. For each cohort and fold
+metrics of the seed selected on validation (the ensemble of its fold models),
+and the per-seed ensemble of the fold models over every seed. The same
+statistics are also given for the validation cohort, which is the development
+cohort: it selects each fold's backbone and the reported seed, and monitors
+training. Nothing is chosen on test metrics. For each cohort and fold
 the report also gives the accuracy of always answering the majority class and,
 per paradigm, how many runs predicted a single class, per fold and in total.
 """
@@ -16,17 +17,26 @@ from typing import Any
 
 from dementia_boost.core.identity import Paradigm
 from dementia_boost.core.layout import ResultsLayout
-from dementia_boost.telemetry.selection import select_best_run
+from dementia_boost.telemetry.catalog import (
+    ConfigurationFilter,
+    selected_configurations,
+)
+from dementia_boost.telemetry.selection import select_best_seed
 from dementia_boost.telemetry.statistics import (
     count_collapsed_runs,
     fold_ensemble,
     majority_class_accuracy,
     runs_by_fold,
+    seed_ensemble,
     spread_by_seed_and_fold,
 )
 
 REPORT_METRICS = ("accuracy", "precision", "recall", "f1_score", "auc")
-SELECTION_RULE = "validation AUC-ROC, then F1-score, then lowest log loss"
+SELECTION_RULE = (
+    "the seed with the best fold-averaged validation AUC-ROC, then F1-score, "
+    "then lowest log loss, then the smallest seed; reported on test as the "
+    "ensemble of its fold models"
+)
 DELTA_PAIRS = (
     (Paradigm.CTL, Paradigm.BASELINE),
     (Paradigm.QISKIT_QTL, Paradigm.BASELINE),
@@ -50,17 +60,23 @@ def calculate_percentage_delta(base: float, new: float) -> float:
 
 
 def resolve_configuration(
-    layout: ResultsLayout, paradigm: Paradigm | str, requested: str | None = None
+    layout: ResultsLayout,
+    paradigm: Paradigm | str,
+    requested: str | None = None,
+    selection: ConfigurationFilter | None = None,
 ) -> str | None:
     """Chooses the configuration a paradigm contributes to a report.
 
-    Only configurations evaluated on both validation and test can be reported.
+    Only configurations evaluated on both validation and test, and kept by the
+    selection, can be reported.
 
     Args:
         layout: The results layout to look in.
         paradigm: The paradigm.
         requested: An explicit `config_id`. Required when the paradigm has
             several reportable configurations.
+        selection: A filter (study, field conditions) that narrows the
+            reportable configurations, for example to the one left unnamed.
 
     Returns:
         The `config_id` to use, or None if the paradigm has nothing to report.
@@ -70,7 +86,7 @@ def resolve_configuration(
             several reportable configurations and none was requested.
     """
     reportable = sorted(
-        set(layout.configs_with_metrics(paradigm, "val"))
+        set(selected_configurations(layout, paradigm, "val", selection))
         & set(layout.configs_with_metrics(paradigm, "test"))
     )
     if requested is not None:
@@ -98,17 +114,18 @@ def build_comparative_report(
         test_results: Mapping of paradigm name (a `Paradigm` value) to its
             test-cohort results payload.
         val_results: Mapping of the same paradigm names to their
-            validation-cohort results payloads. Select a run, and are reported
-            as the development cohort.
+            validation-cohort results payloads. Select a seed, and are
+            reported as the development cohort.
 
     Returns:
-        A dictionary with `metadata` (the selection rule and the run selected
+        A dictionary with `metadata` (the selection rule and the seed selected
         per paradigm), `comparisons`, `ensemble`, and `chance_reference`.
         `comparisons` has one entry per cohort, `test` and `validation`.
         Within a cohort, each metric holds `paradigms` (per paradigm: `mean`
         and `std` over every run, `seed_std` and `fold_std` from
         `spread_by_seed_and_fold`, and on `test` also
-        `selected_on_validation`, the test value of the selected run) and
+        `selected_seed_ensemble`, the test value of the selected seed's fold
+        ensemble) and
         `delta_pct_of_means` (percentage change of the means, for every pair
         with both paradigms present). `ensemble` has, per paradigm, the test
         metrics of each seed's mean fold-model prediction (`fold_ensemble`).
@@ -121,8 +138,9 @@ def build_comparative_report(
             different paradigms or describe different configurations of one
             paradigm, a payload is marked with the wrong cohort, the paradigms
             were trained on different splits or scored on different labels
-            within a fold, a run selected on validation is absent from the
-            test results, or a seed lacks a fold on test.
+            within a fold, no seed ran every fold on validation, the seed
+            selected on validation is absent from the test results, or a seed
+            lacks a fold on test.
     """
     if not test_results:
         raise ValueError("No paradigms to report.")
@@ -132,9 +150,9 @@ def build_comparative_report(
             f"{sorted(val_results)} versus {sorted(test_results)}."
         )
     for name, payload in test_results.items():
-        _require_cohort(name, payload, "test")
+        require_cohort(name, payload, "test")
     for name, payload in val_results.items():
-        _require_cohort(name, payload, "val")
+        require_cohort(name, payload, "val")
     for name in test_results:
         if (
             val_results[name]["configuration"]["config_id"]
@@ -154,21 +172,19 @@ def build_comparative_report(
             f"report: {split_ids}."
         )
 
-    selected_runs = {
-        name: select_best_run(val_results[name]["individual_runs"])
-        for name in test_results
-    }
-    selected_metrics = {
-        name: _run_metrics(name, test_results[name], selected_runs[name])
-        for name in test_results
-    }
-
     chance_reference = {
         "test": _chance_reference(test_results),
         "validation": _chance_reference(val_results),
     }
+    selected_seeds = {
+        name: select_best_seed(val_results[name]) for name in test_results
+    }
+    selected_metrics = {
+        name: seed_ensemble(test_results[name], selected_seeds[name])
+        for name in test_results
+    }
     return {
-        "metadata": {"selection": SELECTION_RULE, "selected_runs": selected_runs},
+        "metadata": {"selection": SELECTION_RULE, "selected_seeds": selected_seeds},
         "comparisons": {
             "test": _compare_cohort(test_results, selected_metrics),
             "validation": _compare_cohort(val_results),
@@ -235,12 +251,13 @@ def _compare_cohort(
     Args:
         results: Mapping of paradigm name to its results payload on one cohort.
         selected_metrics: Optional mapping of paradigm name to the metrics of
-            its run selected on validation, on the same cohort as `results`.
-            When given, each paradigm also reports `selected_on_validation`.
+            the fold ensemble of its seed selected on validation, on the same
+            cohort as `results`. When given, each paradigm also reports
+            `selected_seed_ensemble`.
 
     Returns:
         For each metric, `paradigms` (per paradigm: `mean` and `std` over every
-        run, `seed_std` and `fold_std`, and `selected_on_validation` if
+        run, `seed_std` and `fold_std`, and `selected_seed_ensemble` if
         requested) and `delta_pct_of_means` (percentage change of the means,
         for every pair with both paradigms present).
     """
@@ -259,7 +276,7 @@ def _compare_cohort(
                 **spreads[name][metric],
             }
             if selected_metrics is not None:
-                paradigms[name]["selected_on_validation"] = float(
+                paradigms[name]["selected_seed_ensemble"] = float(
                     selected_metrics[name][metric]
                 )
         comparison[metric] = {
@@ -275,11 +292,11 @@ def _compare_cohort(
     return comparison
 
 
-def _require_cohort(name: str, payload: Mapping[str, Any], expected: str) -> None:
+def require_cohort(name: str, payload: Mapping[str, Any], expected: str) -> None:
     """Raises if a results payload was not computed on the expected cohort.
 
     Args:
-        name: Paradigm name, for the error message.
+        name: Paradigm or configuration, for the error message.
         payload: Results payload with a `cohort` marker.
         expected: The cohort the payload must carry.
 
@@ -291,27 +308,3 @@ def _require_cohort(name: str, payload: Mapping[str, Any], expected: str) -> Non
             f"{name}: expected a {expected!r} cohort payload, "
             f"got cohort {payload.get('cohort')!r}."
         )
-
-
-def _run_metrics(
-    name: str, payload: Mapping[str, Any], run_id: str
-) -> Mapping[str, Any]:
-    """Finds one run's metrics in a results payload.
-
-    Args:
-        name: Paradigm name, for the error message.
-        payload: Results payload with `individual_runs`.
-        run_id: The run to find.
-
-    Returns:
-        The metrics entry of the run.
-
-    Raises:
-        ValueError: If the payload has no such run.
-    """
-    for run in payload["individual_runs"]:
-        if run["run_id"] == run_id:
-            return run
-    raise ValueError(
-        f"{name}: run {run_id!r} selected on validation is not in the test results."
-    )

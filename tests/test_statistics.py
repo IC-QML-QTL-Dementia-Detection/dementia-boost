@@ -27,6 +27,7 @@ from dementia_boost.telemetry.metrics import MetricsAnalyzer
 from dementia_boost.telemetry.statistics import (
     bootstrap_patients,
     compare_paired,
+    compare_with_reference,
     count_collapsed_runs,
     fold_ensemble,
     holm_adjust,
@@ -241,6 +242,45 @@ class TestComparePaired:
         )
         with pytest.raises(ValueError, match="seed"):
             compare_paired(first, second, _METRICS)
+
+
+class TestCompareWithReference:
+    """Validates comparing many configurations with one reference."""
+
+    def test_candidates_are_measured_against_the_reference_over_one_family(
+        self,
+    ) -> None:
+        """A better candidate gets a positive estimate, a worse one a negative
+        one, and Holm covers every (candidate, metric) test together."""
+        reference = _results(build_spec("qiskit_qtl"), _shifted(0.0))
+        better = _results(build_spec("qiskit_qtl", embedding="rx"), _shifted(0.05))
+        worse = _results(build_spec("qiskit_qtl", n_qubits=4), _shifted(-0.02))
+        candidates = {"better": better, "worse": worse}
+
+        result = compare_with_reference(reference, candidates, _METRICS)
+
+        compared = result["candidates"]
+        assert compared["better"]["metrics"]["auc"]["hodges_lehmann"] == (
+            pytest.approx(0.05)
+        )
+        assert compared["worse"]["metrics"]["auc"]["hodges_lehmann"] == (
+            pytest.approx(-0.02)
+        )
+        assert result["family"] == len(candidates) * len(_METRICS)
+        raw = {
+            (name, metric): compared[name]["metrics"][metric]["p_value"]
+            for name in candidates
+            for metric in _METRICS
+        }
+        assert {
+            key: compared[key[0]]["metrics"][key[1]]["p_value_holm"] for key in raw
+        } == holm_adjust(raw)
+
+    def test_the_reference_is_not_its_own_candidate(self) -> None:
+        reference = _results(build_spec("qiskit_qtl"), _shifted(0.0))
+        own_id = reference["configuration"]["config_id"]
+        with pytest.raises(ValueError, match=own_id):
+            compare_with_reference(reference, {own_id: reference}, _METRICS)
 
 
 def test_holm_adjustment_is_monotone_and_never_lowers_a_p_value() -> None:

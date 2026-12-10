@@ -7,9 +7,9 @@ Everything is
 found through the layout and the stored specs, never through file names. The
 drawing itself is done by `MetricsVisualizer`.
 
-The run highlighted in the isolated ROC curve and the confusion matrix is chosen
-on the validation results, like every other selection; the test results are only
-drawn.
+The isolated ROC curve and the confusion matrix show the fold ensemble of the
+seed chosen on the validation results, like every other selection; the test
+results are only drawn.
 """
 
 import json
@@ -20,8 +20,13 @@ from logging import Logger
 
 from dementia_boost.core.identity import Paradigm, label
 from dementia_boost.core.layout import ResultsLayout
+from dementia_boost.telemetry.catalog import (
+    ConfigurationFilter,
+    compact_labels,
+    selected_configurations,
+)
 from dementia_boost.telemetry.run_listing import group_by_config, load_runs
-from dementia_boost.telemetry.selection import select_best_validation_run
+from dementia_boost.telemetry.selection import select_best_seed
 from dementia_boost.viz.display_names import production_label, production_labels
 from dementia_boost.viz.visualizer import MetricsVisualizer
 
@@ -50,12 +55,14 @@ def plot_paradigm(
     logger: Logger | None = None,
     configuration: str | None = None,
     vector_formats: Sequence[str] = (),
+    selection: ConfigurationFilter | None = None,
 ) -> list[str]:
     """Draws the evaluation plots of every configuration of a paradigm.
 
     For each configuration with test results it writes the metric distributions
     and the comparative ROC curves over all seeds, and an isolated ROC curve and
-    confusion matrix for the run that is best on the validation results. Every
+    confusion matrix for the fold ensemble of the seed that is best on the
+    validation results (averaged over its folds). Every
     title names the configuration by its presentation name and the test cohort.
 
     Args:
@@ -64,13 +71,15 @@ def plot_paradigm(
         logger: Logger for progress. Defaults to a module logger.
         configuration: Restrict to one `config_id`. Defaults to all.
         vector_formats: Vector formats (`svg`, `pdf`) to write next to each PNG.
+        selection: Restrict to the configurations a filter keeps (study,
+            field conditions). Defaults to all.
 
     Returns:
         The `config_id`s that were plotted. Empty if there are no results.
 
     Raises:
         FileNotFoundError: If a configuration has test results but no
-            validation results, because the highlighted run cannot then be
+            validation results, because the highlighted seed cannot then be
             chosen without looking at the test cohort.
     """
     logger = logger or _DEFAULT_LOGGER
@@ -78,15 +87,17 @@ def plot_paradigm(
     configurations = (
         [configuration]
         if configuration is not None
-        else layout.configs_with_metrics(paradigm, "test")
+        else selected_configurations(layout, paradigm, "test", selection)
     )
 
     plotted: list[str] = []
     for config in configurations:
         test_path = layout.metrics_path(paradigm, config, "test")
-        selected = select_best_validation_run(
-            layout.metrics_path(paradigm, config, "val")
-        )
+        val_path = layout.metrics_path(paradigm, config, "val")
+        if not os.path.exists(val_path):
+            raise FileNotFoundError(f"Validation results not found at: {val_path}")
+        with open(val_path) as file:
+            selected = select_best_seed(json.load(file))
         visualizer = MetricsVisualizer(
             output_dir=layout.plots_dir(paradigm, config),
             vector_formats=vector_formats,
@@ -100,12 +111,12 @@ def plot_paradigm(
         }
 
         logger.info(
-            f"Plotting configuration {config}; run selected on validation: {selected}"
+            f"Plotting configuration {config}; seed selected on validation: {selected}"
         )
         visualizer.plot_metric_distributions(test_path, **titles)
         visualizer.plot_comparative_roc(test_path, **titles)
-        visualizer.plot_isolated_roc(test_path, run_id=selected, **titles)
-        visualizer.plot_confusion_matrix(test_path, run_id=selected, **titles)
+        visualizer.plot_isolated_roc(test_path, seed=selected, **titles)
+        visualizer.plot_confusion_matrix(test_path, seed=selected, **titles)
         plotted.append(config)
 
     return plotted
@@ -117,12 +128,15 @@ def plot_metric_comparisons(
     production: bool = False,
     vector_formats: Sequence[str] = (),
     exclude: Collection[str] = (),
+    selection: ConfigurationFilter | None = None,
 ) -> dict[str, list[str]]:
     """Compares every configuration's metric distributions on each cohort.
 
     For the test and the validation cohort it writes one figure with a box per
     configuration and metric to `<root>/plots`, from the results of every
-    configuration of every paradigm that has them, except the excluded ones.
+    configuration of every paradigm that has them, except the excluded ones
+    and those the selection leaves out. The legend names each configuration by
+    the fields that vary among the drawn ones (`compact_labels`).
 
     Args:
         layout: The results layout to read metrics from and write plots to.
@@ -130,10 +144,12 @@ def plot_metric_comparisons(
         production: Whether to use the short presentation names for the
             configurations and metrics (see `display_names`) and write
             `metric_comparison_<cohort>_production.png`, so the figure with the
-            full configuration labels is not overwritten.
+            compact labels is not overwritten.
         vector_formats: Vector formats (`svg`, `pdf`) to write next to each PNG.
         exclude: `config_id`s to leave out of the figures. The figures keep
             their usual names.
+        selection: Restrict to the configurations a filter keeps (paradigms,
+            study, field conditions). The figures keep their usual names.
 
     Returns:
         Mapping of each cohort (`test`, `val`) to the labels of the
@@ -155,7 +171,7 @@ def plot_metric_comparisons(
     drawn: dict[str, list[str]] = {}
 
     for cohort in ("test", "val"):
-        found: dict[str, tuple[str, str]] = {}
+        found: dict[str, str] = {}
         shown: dict[str, dict] = {}
         for paradigm in Paradigm:
             for config in layout.configs_with_metrics(paradigm, cohort):
@@ -163,17 +179,16 @@ def plot_metric_comparisons(
                     continue
                 path = layout.metrics_path(paradigm, config, cohort)
                 with open(path) as file:
-                    configuration = json.load(file)["configuration"]
-                found[config] = (configuration["label"], path)
-                shown[config] = configuration["spec"]
+                    spec = json.load(file)["configuration"]["spec"]
+                if selection is not None and not selection.accepts(config, spec):
+                    continue
+                found[config] = path
+                shown[config] = spec
         if not found:
             continue
 
-        names = production_labels(shown) if production else None
-        paths = {
-            names[config] if names else full_label: path
-            for config, (full_label, path) in found.items()
-        }
+        names = production_labels(shown) if production else compact_labels(shown)
+        paths = {names[config]: path for config, path in found.items()}
         name = "validation" if cohort == "val" else cohort
         suffix = "_production" if production else ""
         logger.info(f"Comparing {len(paths)} configuration(s) on the {name} cohort")
@@ -197,13 +212,15 @@ def plot_losses(
     production: bool = False,
     vector_formats: Sequence[str] = (),
     exclude: Collection[str] = (),
+    selection: ConfigurationFilter | None = None,
 ) -> dict[str, str]:
     """Draws the loss plots of every configuration from the saved histories.
 
     Per configuration it writes one loss curve per run and a multi-seed loss
     distribution to the configuration's plot directory, and finally the
     cross-configuration validation-loss comparison to `<root>/plots`, without
-    the excluded configurations.
+    the excluded configurations. The comparison names each configuration by
+    the fields that vary among the compared ones (`compact_labels`).
 
     Args:
         layout: The results layout to read histories from and write plots to.
@@ -211,11 +228,14 @@ def plot_losses(
         production: Whether to draw only the cross-configuration comparison,
             with the short presentation names (see `display_names`), to
             `loss_comparison_production.png`. The per-configuration plots and
-            the comparison with the full labels are not touched.
+            the comparison with the compact labels are not touched.
         vector_formats: Vector formats (`svg`, `pdf`) to write next to the
             cross-configuration comparison. The per-run plots stay PNG only.
         exclude: `config_id`s to leave out of the comparison, which keeps its
             usual name. Their own per-configuration plots are still drawn.
+        selection: Restrict every plot, per configuration and compared, to
+            the configurations a filter keeps (paradigms, study, field
+            conditions).
 
     Returns:
         Mapping of each compared configuration's label to its history
@@ -225,7 +245,6 @@ def plot_losses(
         ValueError: If an excluded ID has no histories.
     """
     logger = logger or _DEFAULT_LOGGER
-    available: dict[str, str] = {}
     shown: dict[str, dict] = {}
     directories: dict[str, str] = {}
 
@@ -233,6 +252,8 @@ def plot_losses(
     _check_excluded(exclude, grouped)
     for config, histories in grouped.items():
         first = histories[0].spec
+        if selection is not None and not selection.accepts(config, first.to_dict()):
+            continue
         paradigm = first.paradigm
         history_dir = layout.history_dir(paradigm, config)
 
@@ -253,13 +274,11 @@ def plot_losses(
             )
         if config in exclude:
             continue
-        available[label(first, include_seed=False)] = history_dir
         shown[config] = first.to_dict()
         directories[config] = history_dir
 
-    if production:
-        names = production_labels(shown)
-        available = {names[config]: path for config, path in directories.items()}
+    names = production_labels(shown) if production else compact_labels(shown)
+    available = {names[config]: path for config, path in directories.items()}
     if available:
         MetricsVisualizer(
             output_dir=os.path.join(layout.root, "plots"),
