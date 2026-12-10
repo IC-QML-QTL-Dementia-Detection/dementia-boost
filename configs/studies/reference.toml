@@ -1,0 +1,23 @@
+# The reference configuration of the Qiskit head, as a one-cell study.
+#
+# The paper's circuit (angle embedding, paper Ansatz, no re-uploading) at
+# 6 qubits and 4 layers, every weight at the paper's learning rate (1e-4,
+# quantum_lr left unset). 20 seeds on each of the five folds, so 100 runs.
+#
+# This is the same configuration, with the same config_id and run IDs, as
+# `train_qiskit_qtl_multiseed.py` without options; running it as a study gives
+# one thread per process, the dry run, and `--study reference` in every
+# analysis tool. Other cells are compared against it.
+#
+# Keys are RunSpec field names; fields not set here keep the reference values
+# (lr 1e-4, StepLR 0.75 every 10 epochs, 100 epochs, batch 64, loss-level SPSA).
+
+name = "reference"
+seeds = [0, 20]
+
+[fixed]
+embedding = "angle"
+ansatz = "paper"
+reupload = false
+n_qubits = 6
+n_layers = 4

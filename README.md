@@ -226,7 +226,7 @@ A parameter study trains many configurations of the Qiskit head, for example a r
    reupload = [false, true]
    ```
 
-   `configs/studies/lr_search.toml` is a complete example (seven circuit learning rates, 700 runs at five folds).
+   `configs/studies/lr_search.toml` is a complete example (seven circuit learning rates, 700 runs at five folds). `configs/studies/reference.toml` is the reference configuration as a one-cell study: the same runs, with the same IDs, as `train_qiskit_qtl_multiseed.py` without options, but trained one thread per process and selectable with `--study reference`.
 
 2. **Check it with a dry run.** Nothing is trained or written; the file is validated (unknown fields, folds the split does not have, values a quantum head does not accept, unregistered embeddings or Ansätze, two cells with the same configuration), and the cells, the runs already done, the runs each shard still has to train with a time estimate from finished runs, and the configurations shared with other studies are printed:
 
