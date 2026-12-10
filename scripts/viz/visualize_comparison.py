@@ -8,7 +8,7 @@ example, the embeddings of the Qiskit quantum head against the baseline and CTL
 references. Configurations without results simply do not appear.
 
 By default the legend names each configuration by the fields that vary among
-the drawn ones (`ctl`, `qiskit_qtl | ansatz trainable_zz`). `--production`
+the drawn ones (`ctl`, `qiskit_qtl, ansatz trainable_zz`). `--production`
 writes a second set of figures, with short presentation names, for posters and
 papers; it does not overwrite the default figures. `--svg` and `--pdf` also
 write each figure in that vector format next to the PNG. `--paradigm`,

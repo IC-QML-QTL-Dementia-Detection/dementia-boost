@@ -239,12 +239,14 @@ def seed_interval(payload: Mapping[str, Any], metrics: Sequence[str]) -> dict[st
     Each seed's metric is averaged over its folds first: every configuration
     runs on the same folds, so the folds are a shared part of the design, and
     the seeds are the independent replicates. The interval is the Student t
-    interval of the mean of those seed values. It measures seed noise only, on
-    these patients and folds; `bootstrap_patients` measures patient noise.
+    interval of the mean of those seed values, clipped to `[0, 1]`, the range
+    of every metric (with few seeds the t interval can reach past it). It
+    measures seed noise only, on these patients and folds;
+    `bootstrap_patients` measures patient noise.
 
     Args:
         payload: A results payload whose runs record seed and fold.
-        metrics: Names of the metrics.
+        metrics: Names of metrics that lie in `[0, 1]`.
 
     Returns:
         `seeds` (the seeds that ran every fold) and per metric the `mean` of
@@ -269,7 +271,7 @@ def seed_interval(payload: Mapping[str, Any], metrics: Sequence[str]) -> dict[st
         )
         summary[metric] = {
             "mean": mean,
-            "interval": (mean - half_width, mean + half_width),
+            "interval": (max(0.0, mean - half_width), min(1.0, mean + half_width)),
         }
     return summary
 

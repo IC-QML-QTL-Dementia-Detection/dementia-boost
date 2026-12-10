@@ -151,8 +151,8 @@ class TestCompactLabels:
 
         assert sorted(labels.values()) == [
             "ctl",
-            "qiskit_qtl | 4q x 2L",
-            "qiskit_qtl | 6q x 3L",
+            "qiskit_qtl, 4q x 2L",
+            "qiskit_qtl, 6q x 3L",
         ]
 
 
