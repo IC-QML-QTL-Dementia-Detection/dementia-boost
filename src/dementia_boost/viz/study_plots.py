@@ -3,6 +3,9 @@
 `plot_study` reads the results of many configurations (one study, or any
 selection) and asks a `StudyVisualizer` for every figure that applies:
 
+- for every configuration, of any paradigm, its metric by seed and fold, on
+  one colour scale for the whole selection, with each fold's selected
+  backbone outlined for a baseline;
 - a heatmap of the metric over qubits and layers, one panel per combination of
   the other varying fields, where a panel has at least two cells;
 - the metric against the circuit's learning rate (`quantum_lr`, or `lr` when
@@ -18,21 +21,30 @@ candidate's patient-level difference.
 
 Validation is drawn by default; test figures are drawn only when test results
 are given, with `_test` in their file names. Every number comes from
-`telemetry` (`results_rows`, `seed_means`, the comparison file); nothing here
-computes a statistic.
+`telemetry` (`results_rows`, `seed_means`, `fold_seed_matrix`, the backbone
+selection, the comparison file); nothing here computes a statistic.
 """
 
 from collections.abc import Callable, Collection, Mapping
 from typing import Any
 
+import numpy as np
+
 from dementia_boost.core.identity import Paradigm
 from dementia_boost.telemetry.catalog import compact_label, varying_fields
 from dementia_boost.telemetry.results_table import WeightCounter, results_rows
-from dementia_boost.telemetry.statistics import seed_means
+from dementia_boost.telemetry.selection import select_best_run
+from dementia_boost.telemetry.statistics import (
+    fold_seed_matrix,
+    runs_by_fold,
+    seed_means,
+    seeds_of_runs,
+)
 from dementia_boost.viz.study_visualizer import (
     Difference,
     DotPanel,
     Estimate,
+    FoldSeedGrid,
     HeatmapPanel,
     Series,
     StudyVisualizer,
@@ -95,7 +107,8 @@ def plot_study(
 ) -> list[str]:
     """Draws every figure that applies to a selection of configurations.
 
-    Only quantum configurations are drawn; the others have no circuit.
+    Every configuration gets its fold by seed grid; the other figures draw
+    only the quantum configurations, since the others have no circuit.
 
     Args:
         val_results: Mapping of `config_id` to its validation results.
@@ -109,13 +122,14 @@ def plot_study(
     Returns:
         The file names of the figures drawn.
     """
+    drawn = _plot_fold_seed_grids(val_results, visualizer, metric, test_results)
     quantum = {
         configuration: payload
         for configuration, payload in val_results.items()
         if payload["configuration"]["spec"]["paradigm"] == Paradigm.QISKIT_QTL
     }
     if not quantum:
-        return []
+        return drawn
     rows = results_rows(
         quantum,
         {c: test_results[c] for c in quantum} if test_results is not None else None,
@@ -124,7 +138,6 @@ def plot_study(
     )
     specs = {c: payload["configuration"]["spec"] for c, payload in quantum.items()}
     varying = varying_fields(list(specs.values()))
-    drawn: list[str] = []
     cohorts = {"val": quantum}
     if test_results is not None:
         cohorts["test"] = {c: test_results[c] for c in quantum}
@@ -171,6 +184,72 @@ def plot_study(
             visualizer.plot_grouped_dots(dots, metric, name, filename)
             drawn.append(filename)
     return drawn
+
+
+def _plot_fold_seed_grids(
+    val_results: Mapping[str, Mapping[str, Any]],
+    visualizer: StudyVisualizer,
+    metric: str,
+    test_results: Mapping[str, Mapping[str, Any]] | None,
+) -> list[str]:
+    """Draws every configuration's fold by seed grid, per cohort.
+
+    The colour scale spans every configuration of the cohort. A baseline's
+    selected backbones are read from its validation results, also on the test
+    grid, since a backbone is never chosen on test.
+
+    Returns:
+        The file names of the figures drawn.
+    """
+    marked = {
+        configuration: _selected_backbones(payload)
+        for configuration, payload in val_results.items()
+        if payload["configuration"]["spec"]["paradigm"] == Paradigm.BASELINE
+    }
+    cohorts = {"val": val_results}
+    if test_results is not None:
+        cohorts["test"] = {c: test_results[c] for c in val_results}
+
+    drawn: list[str] = []
+    for cohort, payloads in cohorts.items():
+        suffix = "" if cohort == "val" else "_test"
+        grids = {}
+        for configuration, payload in payloads.items():
+            matrix = fold_seed_matrix(payload, metric)
+            grids[configuration] = FoldSeedGrid(
+                title=payload["configuration"]["label"],
+                seeds=tuple(matrix["seeds"]),
+                folds=tuple(matrix["folds"]),
+                values=matrix["values"],
+                seed_means=matrix["seed_means"],
+                fold_means=matrix["fold_means"],
+                marked=marked.get(configuration, frozenset()),
+                marked_name="selected backbone" if configuration in marked else "",
+            )
+        if not grids:
+            continue
+        scale = (
+            min(float(np.nanmin(grid.values)) for grid in grids.values()),
+            max(float(np.nanmax(grid.values)) for grid in grids.values()),
+        )
+        for configuration, grid in grids.items():
+            paradigm = payloads[configuration]["configuration"]["spec"]["paradigm"]
+            filename = f"fold_seed_{metric}_{paradigm}_{configuration}{suffix}.png"
+            visualizer.plot_fold_seed_grid(
+                grid, scale, metric, COHORT_NAMES[cohort], filename
+            )
+            drawn.append(filename)
+    return drawn
+
+
+def _selected_backbones(payload: Mapping[str, Any]) -> frozenset[tuple[int, int]]:
+    """The `(seed, fold)` of each fold's backbone, chosen on validation."""
+    seed_of = seeds_of_runs(payload)
+    return frozenset(
+        (seed_of[select_best_run(runs)], fold)
+        for fold, runs in runs_by_fold(payload["individual_runs"]).items()
+        if fold is not None
+    )
 
 
 def _heatmap_panels(

@@ -27,6 +27,8 @@ from the same files as the report and regenerated with every evaluation.
   folds) with a t interval, the seed interval of the results table.
 - `fold_ensemble`: on test, the metrics of each seed's mean fold-model
   prediction, summarised over the seeds.
+- `fold_seed_matrix`: one metric of every run laid out by seed and fold, with
+  the mean of each seed and of each fold, for the fold by seed figure.
 """
 
 import math
@@ -889,4 +891,45 @@ def seed_means(
             for metric in metrics
         }
         for seed, runs in complete_seeds(payload).items()
+    }
+
+
+def fold_seed_matrix(payload: Mapping[str, Any], metric: str) -> dict[str, Any]:
+    """Lays one metric of every run of a configuration out by seed and fold.
+
+    Args:
+        payload: A results payload whose runs record seed and fold.
+        metric: Name of the metric.
+
+    Returns:
+        `seeds` and `folds` (ascending lists), `values` (array of seeds by
+        folds, NaN where a seed did not run a fold), `seed_means` (each
+        seed's mean over its folds, NaN for a seed missing a fold, as
+        `seed_means` leaves it out), and `fold_means` (each fold's mean over
+        the seeds that ran it).
+
+    Raises:
+        ValueError: If a run has no recorded seed, or a seed ran a fold twice.
+    """
+    runs = payload["individual_runs"]
+    seed_of = seeds_of_runs(payload)
+    seeds = sorted(set(seed_of.values()))
+    folds = sorted({run["fold"] for run in runs})
+    values = np.full((len(seeds), len(folds)), np.nan)
+    for run in runs:
+        row, column = seeds.index(seed_of[run["run_id"]]), folds.index(run["fold"])
+        if not np.isnan(values[row, column]):
+            raise ValueError(
+                f"Seed {seeds[row]} has more than one run of fold {folds[column]}."
+            )
+        values[row, column] = float(run[metric])
+    complete = seed_means(payload, (metric,))
+    return {
+        "seeds": seeds,
+        "folds": folds,
+        "values": values,
+        "seed_means": np.array(
+            [complete[seed][metric] if seed in complete else np.nan for seed in seeds]
+        ),
+        "fold_means": np.nanmean(values, axis=0),
     }

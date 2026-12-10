@@ -30,6 +30,7 @@ from dementia_boost.telemetry.statistics import (
     compare_with_reference,
     count_collapsed_runs,
     fold_ensemble,
+    fold_seed_matrix,
     holm_adjust,
     majority_class_accuracy,
     patient_probabilities,
@@ -59,6 +60,31 @@ def _run(
         "y_true": labels,
         "y_prob": probabilities,
     }
+
+
+class TestFoldSeedMatrix:
+    """Validates the layout of a configuration's runs by seed and fold."""
+
+    def test_places_each_run_at_its_seed_and_fold(self) -> None:
+        """Rows are seeds and columns folds; a missing run stays NaN and its
+        seed has no mean, as in the seed interval."""
+        runs = [(0, 0, 0.6), (0, 1, 0.8), (1, 0, 0.5), (2, 1, 0.9), (2, 0, 0.7)]
+        payload = {
+            "configuration": {"config_id": "c"},
+            "individual_runs": [
+                {"run_id": f"{seed}-{fold}", "seed": seed, "fold": fold, "auc": auc}
+                for seed, fold, auc in runs
+            ],
+        }
+
+        matrix = fold_seed_matrix(payload, "auc")
+
+        assert (matrix["seeds"], matrix["folds"]) == ([0, 1, 2], [0, 1])
+        np.testing.assert_allclose(
+            matrix["values"], [[0.6, 0.8], [0.5, np.nan], [0.7, 0.9]]
+        )
+        np.testing.assert_allclose(matrix["seed_means"], [0.7, np.nan, 0.8])
+        np.testing.assert_allclose(matrix["fold_means"], [0.6, 0.85])
 
 
 class TestMajorityClassAccuracy:

@@ -18,6 +18,7 @@ import numpy as np
 import seaborn as sns
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
+from matplotlib.patches import Rectangle
 
 from dementia_boost.viz.display_names import METRIC_NAMES
 
@@ -27,6 +28,11 @@ REFERENCE_COLOR = "0.45"
 SEED_OFFSET = 0.06
 """How far the seed points sit beside their interval bar, so the bar does
 not hide them."""
+ANNOTATED_SEEDS = 30
+"""Most seed rows a fold by seed grid writes its values in; above it the cells
+are too small to read, and only the fold means are written."""
+LABELLED_SEEDS = 40
+"""Most seed rows that each get a tick label; above it every fifth does."""
 
 
 @dataclass(frozen=True)
@@ -92,6 +98,33 @@ class DotPanel:
     title: str
     ansatze: tuple[str, ...]
     cells: dict[tuple[str, bool], Estimate] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class FoldSeedGrid:
+    """One configuration's metric for every seed and fold.
+
+    Attributes:
+        title: The configuration.
+        seeds: Row values, ascending.
+        folds: Column values, ascending.
+        values: Array of seeds by folds, NaN where a run is missing.
+        seed_means: Each seed's mean over its folds, NaN for a seed missing a
+            fold.
+        fold_means: Each fold's mean over its seeds.
+        marked: `(seed, fold)` cells to outline, such as each fold's
+            selected backbone.
+        marked_name: What the outlined cells are, named in the title.
+    """
+
+    title: str
+    seeds: tuple[int, ...]
+    folds: tuple[int, ...]
+    values: np.ndarray
+    seed_means: np.ndarray
+    fold_means: np.ndarray
+    marked: frozenset[tuple[int, int]] = frozenset()
+    marked_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -219,6 +252,106 @@ class StudyVisualizer:
             f"[95% seed interval] ({cohort} cohort)"
         )
         fig.tight_layout()
+        self._save(fig, filename)
+
+    def plot_fold_seed_grid(
+        self,
+        grid: FoldSeedGrid,
+        scale: tuple[float, float],
+        metric: str,
+        cohort: str,
+        filename: str,
+    ) -> None:
+        """Draws one configuration's metric for every seed and fold.
+
+        A heatmap with one row per seed and one column per fold, a column of
+        seed means on its right, and a row of fold means below it; missing
+        runs stay blank and the marked cells are outlined. The colour scale is
+        given, so the grids of one selection can be compared.
+
+        Args:
+            grid: The configuration's values.
+            scale: The colour scale's lower and upper ends.
+            metric: The metric drawn.
+            cohort: The cohort, named in the title.
+            filename: Name of the PNG file.
+        """
+        n_seeds, n_folds = grid.values.shape
+        annotate = n_seeds <= ANNOTATED_SEEDS
+        step = 1 if n_seeds <= LABELLED_SEEDS else 5
+        style = {
+            "cmap": "Blues",
+            "vmin": scale[0],
+            "vmax": scale[1],
+            "linewidths": 0.5,
+            "linecolor": "white",
+            "fmt": ".2f",
+            "annot_kws": {"fontsize": 7},
+        }
+        fig = plt.figure(figsize=(0.9 * n_folds + 3.2, 0.22 * n_seeds + 2.4))
+        layout = fig.add_gridspec(
+            2,
+            3,
+            width_ratios=[n_folds, 1, 0.3],
+            height_ratios=[n_seeds, max(1.5, 0.05 * n_seeds)],
+            wspace=0.06,
+            hspace=0.04,
+        )
+        ax = fig.add_subplot(layout[0, 0])
+        seed_ax = fig.add_subplot(layout[0, 1])
+        fold_ax = fig.add_subplot(layout[1, 0])
+        sns.heatmap(
+            grid.values,
+            ax=ax,
+            cbar_ax=fig.add_subplot(layout[:, 2]),
+            cbar_kws={"label": METRIC_NAMES.get(metric, metric)},
+            annot=annotate,
+            xticklabels=False,
+            yticklabels=[
+                str(seed) if row % step == 0 else ""
+                for row, seed in enumerate(grid.seeds)
+            ],
+            **style,
+        )
+        sns.heatmap(
+            grid.seed_means[:, None],
+            ax=seed_ax,
+            cbar=False,
+            annot=annotate,
+            xticklabels=["seed\nmean"],
+            yticklabels=False,
+            **style,
+        )
+        sns.heatmap(
+            grid.fold_means[None, :],
+            ax=fold_ax,
+            cbar=False,
+            annot=True,
+            xticklabels=[f"fold {fold}" for fold in grid.folds],
+            yticklabels=["fold mean"],
+            **style,
+        )
+        for seed, fold in grid.marked:
+            ax.add_patch(
+                Rectangle(
+                    (grid.folds.index(fold), grid.seeds.index(seed)),
+                    1,
+                    1,
+                    fill=False,
+                    edgecolor="black",
+                    linewidth=2,
+                )
+            )
+        for panel in (ax, seed_ax, fold_ax):
+            panel.grid(False)
+        ax.set_ylabel("Seed")
+        fold_ax.tick_params(axis="y", rotation=0)
+        outlined = f"\noutlined: {grid.marked_name}" if grid.marked else ""
+        ax.set_title(
+            f"{METRIC_NAMES.get(metric, metric)} by seed and fold ({cohort} "
+            f"cohort)\n{grid.title}{outlined}",
+            fontsize=10,
+        )
         self._save(fig, filename)
 
     def plot_metric_against(

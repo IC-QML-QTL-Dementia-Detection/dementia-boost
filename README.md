@@ -304,10 +304,14 @@ uv run scripts/viz/visualize_qiskit_qtl.py
 uv run scripts/viz/visualize_loss.py
 uv run scripts/viz/visualize_comparison.py
 
-# Study figures, on validation (--test adds test): heatmap over qubits and
+# Study figures, on validation (--test adds test): per configuration, of any
+# paradigm, the metric of every seed and fold with the seed and fold means (one
+# colour scale for the selection, each fold's backbone outlined for a
+# baseline); for the quantum configurations, the heatmap over qubits and
 # layers, the metric against the circuit learning rate and weight count, and
 # each Ansatz with and without re-uploading, with every seed's value
 uv run scripts/viz/visualize_study.py --study lr_search
+uv run scripts/viz/visualize_study.py --paradigm baseline
 
 # Figures of a comparison against a reference: every seed's paired difference,
 # and with --patients the bootstrap distribution of the patient-level difference
@@ -321,7 +325,7 @@ Intervals over seeds treat the seeds as the replicates: each seed is first avera
 Choosing configurations (`list_runs.py`, the report, the table, the comparison, and every figure script):
 
 - `--study <name>`: the configurations of a study.
-- `--where field=value[,value...]` (repeatable): fields of the run specification, for example `--where ansatz=paper,trainable_zz --where reupload=true`; values are matched as the specification stores them (`--where quantum_lr=1e-2` matches `0.01`). A condition on a field a paradigm cannot set, such as `ansatz` for the baseline, leaves that paradigm unfiltered; `--paradigm` restricts the paradigms (table, comparison, and the comparison and loss figures).
+- `--where field=value[,value...]` (repeatable): fields of the run specification, for example `--where ansatz=paper,trainable_zz --where reupload=true`; values are matched as the specification stores them (`--where quantum_lr=1e-2` matches `0.01`). A condition on a field a paradigm cannot set, such as `ansatz` for the baseline, leaves that paradigm unfiltered; `--paradigm` restricts the paradigms (table, comparison, and the comparison, loss, and study figures).
 
 Options of the figure scripts:
 
