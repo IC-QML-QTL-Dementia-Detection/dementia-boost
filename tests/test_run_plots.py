@@ -12,7 +12,7 @@ Regression coverage
   best test accuracy and AUC, so a run was chosen on the test cohort.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +25,7 @@ from dementia_boost.core.layout import ResultsLayout
 from dementia_boost.telemetry.catalog import ConfigurationFilter, parse_where
 from dementia_boost.telemetry.metrics import (
     EpochRecord,
+    EvaluationResult,
     MetricsAnalyzer,
     TrainingHistory,
 )
@@ -105,16 +106,15 @@ def _of(calls: list[_Call], method: str) -> list[_Call]:
 
 def _write_results(layout: ResultsLayout, spec_a: RunSpec, spec_b: RunSpec) -> None:
     """Writes results where run A is best on test and run B is best on validation."""
-    metrics = MetricsAnalyzer.calculate_metrics
+
+    def metrics(spec: RunSpec, probabilities: np.ndarray) -> EvaluationResult:
+        """Scores a run, recording its seed and fold as the evaluation does."""
+        result = MetricsAnalyzer.calculate_metrics(run_id(spec), _LABELS, probabilities)
+        return replace(result, seed=spec.seed, fold=spec.fold)
+
     results = {
-        "val": [
-            metrics(run_id(spec_a), _LABELS, _WORSE_THAN_CHANCE),
-            metrics(run_id(spec_b), _LABELS, _PERFECT),
-        ],
-        "test": [
-            metrics(run_id(spec_a), _LABELS, _PERFECT),
-            metrics(run_id(spec_b), _LABELS, _WORSE_THAN_CHANCE),
-        ],
+        "val": [metrics(spec_a, _WORSE_THAN_CHANCE), metrics(spec_b, _PERFECT)],
+        "test": [metrics(spec_a, _PERFECT), metrics(spec_b, _WORSE_THAN_CHANCE)],
     }
     save_configuration_results(layout, spec_a, results)
 
@@ -122,12 +122,13 @@ def _write_results(layout: ResultsLayout, spec_a: RunSpec, spec_b: RunSpec) -> N
 class TestPlotParadigm:
     """Validates the plots requested for each configuration of a paradigm."""
 
-    def test_isolated_plots_show_the_run_selected_on_validation(
+    def test_isolated_plots_show_the_seed_selected_on_validation(
         self, tmp_path: Path, calls: list[_Call]
     ) -> None:
         """Every plot of the configuration is drawn from its test results into
         its plot directory, with the requested formats. The isolated plots show
-        run B, the best on validation, not run A, the best on test."""
+        seed 2 (run B), the best on validation, not seed 1 (run A), the best on
+        test."""
         layout = ResultsLayout(str(tmp_path))
         spec_a = build_spec("qiskit_qtl", seed=1)
         spec_b = build_spec("qiskit_qtl", seed=2)
@@ -149,7 +150,7 @@ class TestPlotParadigm:
         )
         for method in ("plot_isolated_roc", "plot_confusion_matrix"):
             (call,) = _of(calls, method)
-            assert call.kwargs["run_id"] == run_id(spec_b)
+            assert call.kwargs["seed"] == spec_b.seed
 
     def test_nothing_to_plot_returns_nothing(
         self, tmp_path: Path, calls: list[_Call]

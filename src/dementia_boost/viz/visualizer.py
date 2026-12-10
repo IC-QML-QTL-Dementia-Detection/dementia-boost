@@ -22,6 +22,7 @@ from sklearn.metrics import roc_curve
 
 from dementia_boost.core.layout import HISTORY_GLOB
 from dementia_boost.telemetry.metrics import MetricsAnalyzer, TrainingHistory
+from dementia_boost.telemetry.statistics import seed_ensemble
 from dementia_boost.viz.display_names import METRIC_NAMES
 
 
@@ -201,72 +202,76 @@ class MetricsVisualizer:
         plt.close()
 
     def plot_isolated_roc(
-        self, json_filepath: str, run_id: str, prefix: str, name: str, cohort: str
+        self, json_filepath: str, seed: int, prefix: str, name: str, cohort: str
     ) -> None:
-        """Generates a standalone ROC curve for a specific model run.
+        """Draws the ROC curve of one seed's fold ensemble on test.
 
         Args:
-            json_filepath: Path to the JSON file containing evaluation results.
-            run_id: Unique identifier for the specific run to plot.
+            json_filepath: Path to the test results file.
+            seed: The seed whose fold models are averaged, usually the one
+                selected on validation.
             prefix: Prefix of the output filename.
             name: Name of the configuration in the title.
             cohort: Cohort the results come from, named in the title.
 
         Raises:
-            ValueError: If `run_id` is not found in the JSON file.
+            ValueError: If the file is not from the test cohort, the seed has
+                no runs, or a seed lacks a fold.
         """
         with open(json_filepath) as f:
-            data = json.load(f)
-
-        run_data = self._get_run_data(data, run_id)
+            ensemble = seed_ensemble(json.load(f), seed)
 
         plt.figure(figsize=(7, 7))
         plt.plot([0, 1], [0, 1], linestyle="--", color="gray", label="Random Guess")
 
-        fpr, tpr, _ = roc_curve(run_data["y_true"], run_data["y_prob"])
-        auc_score = run_data["auc"]
+        fpr, tpr, _ = roc_curve(ensemble["y_true"], ensemble["y_prob"])
         plt.plot(
             fpr,
             tpr,
             color="darkorange",
             linewidth=2,
-            label=f"{run_id} (AUC={auc_score:.4f})",
+            label=f"seed {seed} (AUC={ensemble['auc']:.4f})",
         )
 
-        plt.title(f"{name} ROC Curve: {run_id} ({cohort} cohort)")
+        plt.title(
+            f"{name} ROC Curve: seed {seed}, ensemble of {ensemble['folds']} "
+            f"fold models ({cohort} cohort)"
+        )
         plt.xlabel("False Positive Rate")
         plt.ylabel("True Positive Rate")
         plt.legend(loc="lower right")
 
-        save_path = os.path.join(self.output_dir, f"{prefix}_isolated_roc_{run_id}.png")
+        save_path = os.path.join(
+            self.output_dir, f"{prefix}_isolated_roc_seed{seed}.png"
+        )
         self._save(plt.gcf(), save_path)
         plt.close()
 
     def plot_confusion_matrix(
         self,
         json_filepath: str,
-        run_id: str,
+        seed: int,
         prefix: str,
         name: str,
         cohort: str,
     ) -> None:
-        """Renders an annotated heatmap of the confusion matrix for a run.
+        """Draws the confusion matrix of one seed's fold ensemble on test.
 
         Args:
-            json_filepath: Path to the JSON file containing evaluation results.
-            run_id: Unique identifier for the specific run to plot.
+            json_filepath: Path to the test results file.
+            seed: The seed whose fold models are averaged, usually the one
+                selected on validation.
             prefix: Prefix of the output filename.
             name: Name of the configuration in the title.
             cohort: Cohort the results come from, named in the title.
 
         Raises:
-            ValueError: If `run_id` is not found in the JSON file.
+            ValueError: If the file is not from the test cohort, the seed has
+                no runs, or a seed lacks a fold.
         """
         with open(json_filepath) as f:
-            data = json.load(f)
-
-        run_data = self._get_run_data(data, run_id)
-        cm = np.array(run_data["confusion_matrix"])
+            ensemble = seed_ensemble(json.load(f), seed)
+        cm = np.array(ensemble["confusion_matrix"])
 
         plt.figure(figsize=(6, 5))
         sns.heatmap(
@@ -279,11 +284,14 @@ class MetricsVisualizer:
             yticklabels=["Non-Demented", "Demented"],
         )
 
-        plt.title(f"{name} Confusion Matrix: {run_id} ({cohort} cohort)")
+        plt.title(
+            f"{name} Confusion Matrix: seed {seed}, ensemble of "
+            f"{ensemble['folds']} fold models ({cohort} cohort)"
+        )
         plt.ylabel("Actual Diagnosis")
         plt.xlabel("Predicted Diagnosis")
 
-        save_path = os.path.join(self.output_dir, f"{prefix}_cm_{run_id}.png")
+        save_path = os.path.join(self.output_dir, f"{prefix}_cm_seed{seed}.png")
         self._save(plt.gcf(), save_path)
         plt.close()
 
@@ -633,24 +641,3 @@ class MetricsVisualizer:
                 alpha=0.5,
                 label="LR decay" if index == 0 else None,
             )
-
-    def _get_run_data(self, data: dict, run_id: str) -> dict:
-        """Extracts the evaluation record matching the specified run ID.
-
-        Args:
-            data: Parsed dictionary from the evaluation JSON file.
-            run_id: Unique identifier for the target run.
-
-        Returns:
-            Dictionary containing metrics and predictions for `run_id`.
-
-        Raises:
-            ValueError: If no entry matching `run_id` exists in `individual_runs`.
-        """
-        run_data = next(
-            (run for run in data.get("individual_runs", []) if run["run_id"] == run_id),
-            None,
-        )
-        if not run_data:
-            raise ValueError(f"Run ID '{run_id}' not found in the provided JSON.")
-        return run_data

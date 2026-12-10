@@ -7,9 +7,9 @@ Everything is
 found through the layout and the stored specs, never through file names. The
 drawing itself is done by `MetricsVisualizer`.
 
-The run highlighted in the isolated ROC curve and the confusion matrix is chosen
-on the validation results, like every other selection; the test results are only
-drawn.
+The isolated ROC curve and the confusion matrix show the fold ensemble of the
+seed chosen on the validation results, like every other selection; the test
+results are only drawn.
 """
 
 import json
@@ -26,7 +26,7 @@ from dementia_boost.telemetry.catalog import (
     selected_configurations,
 )
 from dementia_boost.telemetry.run_listing import group_by_config, load_runs
-from dementia_boost.telemetry.selection import select_best_validation_run
+from dementia_boost.telemetry.selection import select_best_seed
 from dementia_boost.viz.display_names import production_label, production_labels
 from dementia_boost.viz.visualizer import MetricsVisualizer
 
@@ -61,7 +61,8 @@ def plot_paradigm(
 
     For each configuration with test results it writes the metric distributions
     and the comparative ROC curves over all seeds, and an isolated ROC curve and
-    confusion matrix for the run that is best on the validation results. Every
+    confusion matrix for the fold ensemble of the seed that is best on the
+    validation results (averaged over its folds). Every
     title names the configuration by its presentation name and the test cohort.
 
     Args:
@@ -78,7 +79,7 @@ def plot_paradigm(
 
     Raises:
         FileNotFoundError: If a configuration has test results but no
-            validation results, because the highlighted run cannot then be
+            validation results, because the highlighted seed cannot then be
             chosen without looking at the test cohort.
     """
     logger = logger or _DEFAULT_LOGGER
@@ -92,9 +93,11 @@ def plot_paradigm(
     plotted: list[str] = []
     for config in configurations:
         test_path = layout.metrics_path(paradigm, config, "test")
-        selected = select_best_validation_run(
-            layout.metrics_path(paradigm, config, "val")
-        )
+        val_path = layout.metrics_path(paradigm, config, "val")
+        if not os.path.exists(val_path):
+            raise FileNotFoundError(f"Validation results not found at: {val_path}")
+        with open(val_path) as file:
+            selected = select_best_seed(json.load(file))
         visualizer = MetricsVisualizer(
             output_dir=layout.plots_dir(paradigm, config),
             vector_formats=vector_formats,
@@ -108,12 +111,12 @@ def plot_paradigm(
         }
 
         logger.info(
-            f"Plotting configuration {config}; run selected on validation: {selected}"
+            f"Plotting configuration {config}; seed selected on validation: {selected}"
         )
         visualizer.plot_metric_distributions(test_path, **titles)
         visualizer.plot_comparative_roc(test_path, **titles)
-        visualizer.plot_isolated_roc(test_path, run_id=selected, **titles)
-        visualizer.plot_confusion_matrix(test_path, run_id=selected, **titles)
+        visualizer.plot_isolated_roc(test_path, seed=selected, **titles)
+        visualizer.plot_confusion_matrix(test_path, seed=selected, **titles)
         plotted.append(config)
 
     return plotted

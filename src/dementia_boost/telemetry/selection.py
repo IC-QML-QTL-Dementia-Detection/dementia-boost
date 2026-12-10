@@ -14,6 +14,7 @@ from typing import Any
 from dementia_boost.core.identity import Paradigm, RunSpec
 from dementia_boost.core.layout import ResultsLayout
 from dementia_boost.telemetry.run_listing import load_runs
+from dementia_boost.telemetry.statistics import seed_means
 
 RANKING_METRICS = ("auc", "f1_score", "log_loss")
 VALIDATION_COHORT = "val"
@@ -57,6 +58,50 @@ def select_best_run(runs: Sequence[Mapping[str, Any]]) -> str:
         ),
     )
     return str(best["run_id"])
+
+
+def select_best_seed(payload: Mapping[str, Any]) -> int:
+    """Picks the best seed of a configuration by its validation metrics.
+
+    Each seed that ran every fold is averaged over its folds, and the seeds
+    are ranked like runs in `select_best_run`: AUC-ROC, then F1-score, then
+    lowest log loss, then the smallest seed. A seed is one training recipe
+    over every fold, so its fold models can be reported together as an
+    ensemble on test (`statistics.seed_ensemble`).
+
+    Args:
+        payload: Validation results of one configuration.
+
+    Returns:
+        The selected seed.
+
+    Raises:
+        ValueError: If the payload is not from the validation cohort, no seed
+            ran every fold, or a run lacks a ranking metric.
+    """
+    if payload.get("cohort") != VALIDATION_COHORT:
+        raise ValueError(
+            f"Seeds are selected on validation metrics only, not on cohort "
+            f"{payload.get('cohort')!r}."
+        )
+    for run in payload["individual_runs"]:
+        missing = [name for name in RANKING_METRICS if name not in run]
+        if missing:
+            raise ValueError(
+                f"Run {run.get('run_id')!r} lacks validation metrics: {missing}"
+            )
+    seeds = seed_means(payload, RANKING_METRICS)
+    if not seeds:
+        raise ValueError("No seed ran every fold.")
+    return min(
+        seeds,
+        key=lambda seed: (
+            -seeds[seed]["auc"],
+            -seeds[seed]["f1_score"],
+            seeds[seed]["log_loss"],
+            seed,
+        ),
+    )
 
 
 def select_best_validation_run(val_results_path: str, fold: int | None = None) -> str:

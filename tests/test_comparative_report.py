@@ -4,6 +4,8 @@ Regression coverage
 -------------------
 - The report ranked "best" runs by test metrics, so the headline numbers were
   chosen on the same cohort they were reported on.
+- The selected seed's test value must come from its own fold models'
+  predictions on test, not from another seed.
 """
 
 import json
@@ -99,32 +101,35 @@ def _report(**paradigms: tuple[dict, dict]) -> dict:
     )
 
 
-class TestSelectedRuns:
-    """Validates that the shown run is chosen on validation, not on test."""
+class TestSelectedSeed:
+    """Validates that the shown seed is chosen on validation, not on test."""
 
-    def test_selected_run_follows_validation_not_test(self) -> None:
-        """The run with the best validation AUC is shown, whatever its test score."""
+    def test_selected_seed_follows_validation_not_test(self) -> None:
+        """The seed with the best validation AUC is shown, scored on test from
+        its own predictions (AUC 4/6), not from the better seed on test."""
         val = {"a": {"auc": 0.60}, "b": {"auc": 0.90}}
         test = {
-            "a": {"auc": 0.95, "accuracy": 0.99},
-            "b": {"auc": 0.55, "accuracy": 0.4},
+            "a": {"y_prob": [0.1, 0.2, 0.3, 0.8, 0.9]},
+            "b": {"y_prob": [0.9, 0.1, 0.2, 0.3, 0.4]},
         }
 
         report = _report(baseline=_paradigm(val, test))
 
-        assert report["metadata"]["selected_runs"] == {"baseline": "b"}
+        assert report["metadata"]["selected_seeds"] == {"baseline": 1}
         shown = report["comparisons"]["test"]["auc"]["paradigms"]["baseline"]
-        assert shown["selected_on_validation"] == pytest.approx(0.55)
+        assert shown["selected_seed_ensemble"] == pytest.approx(4 / 6)
 
     def test_swapping_test_metrics_does_not_change_the_selection(self) -> None:
-        """Only validation metrics decide which run is selected."""
+        """Only validation metrics decide which seed is selected."""
         val = {"a": {"auc": 0.60}, "b": {"auc": 0.90}}
         first = _report(baseline=_paradigm(val, {"a": {"auc": 0.9}, "b": {"auc": 0.1}}))
         second = _report(
             baseline=_paradigm(val, {"a": {"auc": 0.1}, "b": {"auc": 0.9}})
         )
 
-        assert first["metadata"]["selected_runs"] == second["metadata"]["selected_runs"]
+        assert (
+            first["metadata"]["selected_seeds"] == second["metadata"]["selected_seeds"]
+        )
 
 
 class TestChanceReference:
@@ -155,7 +160,7 @@ class TestChanceReference:
         all_negative = {"confusion_matrix": [[3, 0], [2, 0]], "accuracy": 0.7}
         val = {
             "a": {"fold": 0, "accuracy": 0.8},
-            "b": {**all_negative, "fold": 1, "y_true": [0, 1, 1, 1, 1]},
+            "b": {**all_negative, "seed": 0, "fold": 1, "y_true": [0, 1, 1, 1, 1]},
         }
 
         reference = _report(ctl=_paradigm(val, {"a": {}}))["chance_reference"]
@@ -334,11 +339,11 @@ class TestInputValidation:
                 test_results={"baseline": test}, val_results={"baseline": val}
             )
 
-    def test_selected_run_missing_from_test_results_raises(self) -> None:
-        """A run chosen on validation must exist in the test results."""
+    def test_selected_seed_missing_from_test_results_raises(self) -> None:
+        """A seed chosen on validation must have runs in the test results."""
         val = _payload("val", {"a": {"auc": 0.9}})
-        test = _payload("test", {"other": {}})
-        with pytest.raises(ValueError, match="a"):
+        test = _payload("test", {"other": {"seed": 5}})
+        with pytest.raises(ValueError, match="Seed 0"):
             build_comparative_report(
                 test_results={"baseline": test}, val_results={"baseline": val}
             )

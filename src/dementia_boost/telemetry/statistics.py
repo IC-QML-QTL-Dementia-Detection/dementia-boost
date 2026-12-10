@@ -31,11 +31,14 @@ from the same files as the report and regenerated with every evaluation.
 
 import math
 from collections.abc import Hashable, Mapping, Sequence
+from dataclasses import asdict
 from typing import Any, cast
 
 import numpy as np
 from scipy.stats import norm, rankdata, wilcoxon
 from scipy.stats import t as t_distribution
+
+from dementia_boost.telemetry.metrics import MetricsAnalyzer
 
 CONFIDENCE: float = 0.95
 DEFAULT_RESAMPLES: int = 2_000
@@ -295,28 +298,12 @@ def fold_ensemble(payload: Mapping[str, Any], metrics: Sequence[str]) -> dict[st
         ValueError: If the payload is not from the test cohort, a seed lacks a
             fold, or the runs were not scored on the same slices.
     """
-    if payload.get("cohort") != "test":
-        raise ValueError("The fold ensemble is computed on the test cohort only.")
-    runs = payload["individual_runs"]
-    folds = set(runs_by_fold(runs))
-    seeds = complete_seeds(payload)
-    all_seeds = set(seeds_of_runs(payload).values())
-    missing = sorted(all_seeds - set(seeds))
-    if missing:
-        raise ValueError(
-            f"Seeds {missing} lack a fold of {sorted(folds, key=str)}; the "
-            "ensemble needs every fold of every seed."
-        )
-    labels = np.asarray(runs[0]["y_true"])
-    if any(not np.array_equal(run["y_true"], labels) for run in runs):
-        raise ValueError("The runs were not scored on the same test slices.")
-    probabilities = np.array(
-        [np.mean([run["y_prob"] for run in seeds[seed]], axis=0) for seed in seeds]
-    )
+    labels, ensembles, folds = _ensemble_probabilities(payload)
+    probabilities = np.array(list(ensembles.values()))
     values = _metrics_of_runs(labels, probabilities, metrics)
     return {
-        "seeds": len(seeds),
-        "folds": len(folds),
+        "seeds": len(ensembles),
+        "folds": folds,
         **{
             metric: {
                 "mean": float(values[metric].mean()),
@@ -325,6 +312,73 @@ def fold_ensemble(payload: Mapping[str, Any], metrics: Sequence[str]) -> dict[st
             for metric in metrics
         },
     }
+
+
+def seed_ensemble(payload: Mapping[str, Any], seed: int) -> dict[str, Any]:
+    """Scores one seed's fold ensemble: the mean of its fold models' outputs.
+
+    The metrics have the definitions of `MetricsAnalyzer.calculate_metrics`,
+    so the result reads like a single run's entry of a results file.
+
+    Args:
+        payload: A test results payload whose runs record seed and fold.
+        seed: The seed, usually the one selected on validation.
+
+    Returns:
+        A run entry: `run_id` (naming the seed's ensemble), `seed`, `folds`
+        (the count), every metric, `confusion_matrix`, `y_true` and `y_prob`.
+
+    Raises:
+        ValueError: If the payload is not from the test cohort, a seed lacks a
+            fold, the runs were not scored on the same slices, or `seed` has
+            no runs.
+    """
+    labels, ensembles, folds = _ensemble_probabilities(payload)
+    if seed not in ensembles:
+        raise ValueError(f"Seed {seed} has no runs among seeds {sorted(ensembles)}.")
+    result = MetricsAnalyzer.calculate_metrics(
+        f"seed {seed} ensemble of {folds} folds", labels, ensembles[seed]
+    )
+    return {**asdict(result), "seed": seed, "fold": None, "folds": folds}
+
+
+def _ensemble_probabilities(
+    payload: Mapping[str, Any],
+) -> tuple[np.ndarray, dict[int, np.ndarray], int]:
+    """Averages each seed's fold models' probabilities on the test slices.
+
+    Every fold model of a seed predicts the same test slices, so the mean of
+    their probabilities is one ensemble prediction per seed, with no training.
+
+    Args:
+        payload: A test results payload whose runs record seed and fold.
+
+    Returns:
+        The labels, the ensemble probabilities per seed, and the fold count.
+
+    Raises:
+        ValueError: If the payload is not from the test cohort, a seed lacks a
+            fold, or the runs were not scored on the same slices.
+    """
+    if payload.get("cohort") != "test":
+        raise ValueError("The fold ensemble is computed on the test cohort only.")
+    runs = payload["individual_runs"]
+    folds = set(runs_by_fold(runs))
+    seeds = complete_seeds(payload)
+    missing = sorted(set(seeds_of_runs(payload).values()) - set(seeds))
+    if missing:
+        raise ValueError(
+            f"Seeds {missing} lack a fold of {sorted(folds, key=str)}; the "
+            "ensemble needs every fold of every seed."
+        )
+    labels = np.asarray(runs[0]["y_true"])
+    if any(not np.array_equal(run["y_true"], labels) for run in runs):
+        raise ValueError("The runs were not scored on the same test slices.")
+    ensembles = {
+        seed: np.mean([run["y_prob"] for run in seed_runs], axis=0)
+        for seed, seed_runs in seeds.items()
+    }
+    return labels, ensembles, len(folds)
 
 
 def share_initial_weights(first: Mapping[str, Any], second: Mapping[str, Any]) -> bool:
