@@ -11,7 +11,9 @@ from the same files as the report and regenerated with every evaluation.
 - `compare_paired`: two configurations compared seed by seed, each seed's
   metric averaged over its folds first (Wilcoxon signed-rank test,
   Hodges-Lehmann estimate with an interval, Holm-adjusted p-values over the
-  metrics). Seeds are read from the runs with `seeds_of_runs`;
+  metrics); `compare_with_reference` compares many configurations with one
+  reference, Holm-adjusted over every (configuration, metric) test. Seeds are
+  read from the runs with `seeds_of_runs`;
   `share_initial_weights` says whether one seed gave both configurations the
   same initial weights, which is what makes the pairing informative.
 - `bootstrap_patients`: metrics per patient (the mean probability of each
@@ -28,7 +30,7 @@ from the same files as the report and regenerated with every evaluation.
 """
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Hashable, Mapping, Sequence
 from typing import Any, cast
 
 import numpy as np
@@ -343,18 +345,18 @@ def share_initial_weights(first: Mapping[str, Any], second: Mapping[str, Any]) -
     return all(first.get(name) == second.get(name) for name in fields)
 
 
-def holm_adjust(p_values: Mapping[str, float]) -> dict[str, float]:
+def holm_adjust[K: Hashable](p_values: Mapping[K, float]) -> dict[K, float]:
     """Adjusts p-values for several comparisons with Holm's step-down method.
 
     Args:
-        p_values: Mapping of test name to its p-value.
+        p_values: Mapping of test name (any hashable key) to its p-value.
 
     Returns:
         Mapping of test name to its adjusted p-value, never below the raw one
         and at most 1.
     """
     ordered = sorted(p_values, key=lambda name: p_values[name])
-    adjusted: dict[str, float] = {}
+    adjusted: dict[K, float] = {}
     running = 0.0
     for rank, name in enumerate(ordered):
         running = max(running, min(1.0, (len(ordered) - rank) * p_values[name]))
@@ -414,10 +416,11 @@ def compare_paired(
 
     Returns:
         `cohort`, `folds` (how many each seed is averaged over), `pairs`
-        (shared complete seeds), `only_first` and `only_second` (complete
-        seeds on one side only), `same_initial_weights` (see
-        `share_initial_weights`), and `metrics` (per metric, the statistics
-        above).
+        (shared complete seeds) and `seeds` (those seeds, ascending),
+        `only_first` and `only_second` (complete seeds on one side only),
+        `same_initial_weights` (see `share_initial_weights`), and `metrics`
+        (per metric, the statistics above and `differences`, one per seed of
+        `seeds`).
 
     Raises:
         ValueError: If the payloads are of different cohorts or splits, cover
@@ -462,6 +465,7 @@ def compare_paired(
             raw_statistic, raw_p_value = cast(tuple[float, float], wilcoxon(nonzero))
             statistic, p_value = float(raw_statistic), float(raw_p_value)
         compared[metric] = {
+            "differences": differences.tolist(),
             "wins": int((differences > 0).sum()),
             "losses": int((differences < 0).sum()),
             "ties": int((differences == 0).sum()),
@@ -479,10 +483,71 @@ def compare_paired(
         "cohort": first["cohort"],
         "folds": len(first_folds),
         "pairs": len(shared),
+        "seeds": shared,
         "only_first": len(first_seeds) - len(shared),
         "only_second": len(second_seeds) - len(shared),
         "same_initial_weights": share_initial_weights(first_spec, second_spec),
         "metrics": compared,
+    }
+
+
+def compare_with_reference(
+    reference: Mapping[str, Any],
+    candidates: Mapping[str, Mapping[str, Any]],
+    metrics: Sequence[str],
+) -> dict[str, Any]:
+    """Compares every candidate configuration with one reference, seed by seed.
+
+    Each candidate is compared with `compare_paired(candidate, reference)`, so
+    a positive difference means the candidate is higher. The p-values are then
+    Holm-adjusted over the whole family, every (candidate, metric) test of the
+    cohort, since a conclusion about which cells differ from the reference is
+    drawn from all of them together.
+
+    Args:
+        reference: Results payload of the reference configuration.
+        candidates: Mapping of `config_id` to the results payload of each
+            candidate, on the same cohort.
+        metrics: Names of the metrics to compare.
+
+    Returns:
+        `cohort`, `reference` (its `config_id`), `family` (the number of tests
+        the adjustment covers), and `candidates`: per `config_id`, the
+        `compare_paired` result, whose `p_value_holm` is adjusted over the
+        family instead of over the candidate's own metrics.
+
+    Raises:
+        ValueError: If there is no candidate, the reference is among the
+            candidates, or a candidate cannot be paired with the reference
+            (the message names it).
+    """
+    reference_id = reference["configuration"]["config_id"]
+    if not candidates:
+        raise ValueError("No configuration to compare with the reference.")
+    if reference_id in candidates:
+        raise ValueError(f"The reference {reference_id} is among the candidates.")
+
+    compared: dict[str, dict[str, Any]] = {}
+    for configuration, payload in candidates.items():
+        try:
+            compared[configuration] = compare_paired(payload, reference, metrics)
+        except ValueError as error:
+            raise ValueError(f"{configuration}: {error}") from error
+
+    adjusted = holm_adjust(
+        {
+            (configuration, metric): result["metrics"][metric]["p_value"]
+            for configuration, result in compared.items()
+            for metric in metrics
+        }
+    )
+    for (configuration, metric), value in adjusted.items():
+        compared[configuration]["metrics"][metric]["p_value_holm"] = value
+    return {
+        "cohort": reference["cohort"],
+        "reference": reference_id,
+        "family": len(adjusted),
+        "candidates": compared,
     }
 
 
