@@ -30,10 +30,16 @@ from dementia_boost.models.classical_cnn import (
     DementiaClassifier,
     LeNetFeatureExtractor,
 )
-from dementia_boost.models.quantum_cnn import PennylaneQuantumClassifierHead
+from dementia_boost.models.quantum_cnn import QiskitQuantumClassifierHead
 from dementia_boost.telemetry.logger import setup_logger
 from dementia_boost.telemetry.metrics import MetricsAnalyzer, TrainingHistory
 from dementia_boost.training.evaluator import ModelEvaluator
+from dementia_boost.training.optimization import (
+    CIRCUIT_GROUP,
+    MODEL_GROUP,
+    build_optimizer,
+    build_scheduler,
+)
 from dementia_boost.training.trainer import BaselineTrainer
 
 NUM_MOCK_SAMPLES: int = 8
@@ -42,6 +48,7 @@ IMAGE_SIZE: int = 128
 BATCH_SIZE: int = 4
 FEATURE_DIM: int = 2304
 LEARNING_RATE: float = 1e-3
+QUANTUM_LEARNING_RATE: float = 5e-2
 STEP_SIZE: int = 5
 GAMMA: float = 0.5
 TEST_QTL_QUBITS: int = 2
@@ -146,14 +153,17 @@ def test_baseline_trainer_with_cached_embeddings_and_save_model(
 def test_baseline_trainer_with_quantum_head_and_cached_embeddings(
     tmp_path: Path,
 ) -> None:
-    """Validates training a quantum head on cached embeddings and saving model."""
+    """Validates training a quantum head on cached embeddings and saving model,
+    with the circuit weights in their own group at `quantum_lr` and every
+    group recorded in the history."""
     device = torch.device("cpu")
     layout = ResultsLayout(str(tmp_path))
     spec = _spec(
-        Paradigm.PL_QTL,
+        Paradigm.QISKIT_QTL,
         n_qubits=TEST_QTL_QUBITS,
         n_layers=TEST_QTL_LAYERS,
         epochs=1,
+        quantum_lr=QUANTUM_LEARNING_RATE,
     )
 
     extractor = LeNetFeatureExtractor().to(device)
@@ -161,24 +171,25 @@ def test_baseline_trainer_with_quantum_head_and_cached_embeddings(
         param.requires_grad = False
     raw_loader, train_loader, val_loader = _cached_loaders(extractor, device)
 
-    qtl_head = PennylaneQuantumClassifierHead(
+    qtl_head = QiskitQuantumClassifierHead(
         in_features=FEATURE_DIM,
         n_qubits=TEST_QTL_QUBITS,
         n_layers=TEST_QTL_LAYERS,
+        seed=0,
     ).to(device)
-    qtl_head.apply(PennylaneQuantumClassifierHead.apply_glorot_init)
+    qtl_head.apply(QiskitQuantumClassifierHead.apply_glorot_init)
     full_model = assemble_dementia_classifier(
         feature_extractor=extractor, classifier_head=qtl_head
     )
 
-    optimizer = optim.Adam(qtl_head.parameters(), lr=LEARNING_RATE)
+    optimizer = build_optimizer(qtl_head, spec)
     trainer = BaselineTrainer(
         model=qtl_head,
         train_loader=train_loader,
         val_loader=val_loader,
         criterion=nn.BCEWithLogitsLoss(),
         optimizer=optimizer,
-        scheduler=StepLR(optimizer, step_size=STEP_SIZE, gamma=GAMMA),
+        scheduler=build_scheduler(optimizer, spec),
         device=device,
         logger=setup_logger("test_trainer_qtl"),
         spec=spec,
@@ -186,7 +197,14 @@ def test_baseline_trainer_with_quantum_head_and_cached_embeddings(
         save_model=full_model,
     )
 
-    trainer.train()
+    history = trainer.train()
+
+    (groups,) = [r.groups for r in history.epochs]
+    assert groups is not None
+    assert list(groups) == ["pre_net", CIRCUIT_GROUP, "post_net"]
+    assert groups[CIRCUIT_GROUP].lr == QUANTUM_LEARNING_RATE
+    assert groups["pre_net"].lr == LEARNING_RATE
+    assert groups[CIRCUIT_GROUP].displacement_max > 0
 
     saved_checkpoint_path = Path(layout.checkpoint_path(spec))
     assert saved_checkpoint_path.exists()
@@ -197,7 +215,7 @@ def test_baseline_trainer_with_quantum_head_and_cached_embeddings(
 
     evaluator_model = DementiaClassifier(
         feature_extractor=LeNetFeatureExtractor(),
-        classifier_head=PennylaneQuantumClassifierHead(
+        classifier_head=QiskitQuantumClassifierHead(
             in_features=FEATURE_DIM,
             n_qubits=TEST_QTL_QUBITS,
             n_layers=TEST_QTL_LAYERS,
@@ -265,14 +283,33 @@ def _build_history_trainer(
 
 def test_train_returns_history_matching_schedule_and_disk(tmp_path: Path) -> None:
     """Validates epoch count, finite losses, the StepLR learning rate used in
-    each epoch, validation only on `eval_every` boundaries, and that the JSON
-    on disk equals the returned history."""
+    each epoch, validation only on `eval_every` boundaries, the per-group
+    record of every epoch (rate, gradient norm, and displacement from the
+    weights at the start of training), and that the JSON on disk equals the
+    returned history."""
     trainer, history_path = _build_history_trainer(
         tmp_path, nn.BCEWithLogitsLoss(), eval_every=2
+    )
+    initial = torch.cat(
+        [p.detach().flatten().clone() for p in trainer.model.parameters()]
     )
 
     history = trainer.train()
 
+    final = torch.cat([p.detach().flatten() for p in trainer.model.parameters()])
+    assert all(
+        r.groups is not None and list(r.groups) == [MODEL_GROUP] for r in history.epochs
+    )
+    groups = [r.groups[MODEL_GROUP] for r in history.epochs if r.groups is not None]
+    assert [g.lr for g in groups] == [r.lr for r in history.epochs]
+    assert all(math.isfinite(value) for g in groups for value in vars(g).values())
+    assert all(g.grad_norm_mean > 0 for g in groups)
+    assert groups[-1].displacement_rms == pytest.approx(
+        (final - initial).pow(2).mean().sqrt().item()
+    )
+    assert groups[-1].displacement_max == pytest.approx(
+        (final - initial).abs().max().item()
+    )
     assert [r.epoch for r in history.epochs] == [1, 2, 3, 4]
     assert all(math.isfinite(r.train_loss) for r in history.epochs)
     assert [r.lr for r in history.epochs] == pytest.approx(
@@ -296,7 +333,7 @@ def test_history_carries_the_spec_and_the_non_identity_extras(tmp_path: Path) ->
         nn.BCEWithLogitsLoss(),
         eval_every=2,
         history_save_every=3,
-        extras={"quantum_device": "lightning.qubit"},
+        extras={"estimator": "EstimatorV2"},
     )
 
     history = trainer.train()
@@ -306,25 +343,26 @@ def test_history_carries_the_spec_and_the_non_identity_extras(tmp_path: Path) ->
     assert history.extras == {
         "eval_every": 2,
         "history_save_every": 3,
-        "quantum_device": "lightning.qubit",
+        "estimator": "EstimatorV2",
     }
 
 
 def test_training_writes_the_config_file_next_to_the_histories(
     tmp_path: Path,
 ) -> None:
-    """Validates that a run records its configuration, so a person (or the run
-    listing) can see what a config directory holds."""
+    """Validates that a run records its configuration next to its fold
+    directories, so a person (or the run listing) can see what a config
+    directory holds."""
     trainer, history_path = _build_history_trainer(
         tmp_path, nn.BCEWithLogitsLoss(), eval_every=1
     )
 
     trainer.train()
 
-    config = json.loads((history_path.parent / "config.json").read_text())
+    config = json.loads((history_path.parent.parent / "config.json").read_text())
     assert config["config_id"] == config_id(trainer.spec)
     assert config["spec"]["lr_step_size"] == HISTORY_STEP_SIZE
-    assert "seed" not in config["spec"]
+    assert "seed" not in config["spec"] and "fold" not in config["spec"]
 
 
 def test_last_epoch_is_always_evaluated_without_an_extra_final_pass(
@@ -435,6 +473,44 @@ def test_spec_that_disagrees_with_what_runs_is_rejected(
         )
 
 
+@pytest.mark.parametrize(
+    ("optimizer_quantum_lr", "spec_quantum_lr"),
+    [(1e-2, None), (1e-2, 5e-2), (None, 1e-2)],
+)
+def test_spec_that_disagrees_with_the_circuit_rate_is_rejected(
+    tmp_path: Path,
+    optimizer_quantum_lr: float | None,
+    spec_quantum_lr: float | None,
+) -> None:
+    """Validates that the circuit group's learning rate is checked against
+    `quantum_lr` (or `lr` when it is unset): a spec that names another circuit
+    rate, or a separate rate the optimizer never applied, is refused."""
+    head = QiskitQuantumClassifierHead(
+        in_features=4, n_qubits=TEST_QTL_QUBITS, n_layers=TEST_QTL_LAYERS, seed=0
+    )
+    optimizer = build_optimizer(
+        head, _spec(Paradigm.QISKIT_QTL, quantum_lr=optimizer_quantum_lr)
+    )
+    loader = DataLoader(
+        TensorDataset(torch.randn(8, 4), torch.tensor([0, 1] * 4)),
+        batch_size=BATCH_SIZE,
+    )
+
+    with pytest.raises(ValueError, match="quantum_lr"):
+        BaselineTrainer(
+            model=head,
+            train_loader=loader,
+            val_loader=loader,
+            criterion=nn.BCEWithLogitsLoss(),
+            optimizer=optimizer,
+            scheduler=StepLR(optimizer, step_size=STEP_SIZE, gamma=GAMMA),
+            device=torch.device("cpu"),
+            logger=setup_logger("test_trainer_quantum_lr"),
+            spec=_spec(Paradigm.QISKIT_QTL, quantum_lr=spec_quantum_lr),
+            layout=ResultsLayout(str(tmp_path)),
+        )
+
+
 def test_trainer_has_no_test_loader_argument(tmp_path: Path) -> None:
     """Validates that the trainer cannot be given the test cohort: it accepts a
     validation loader only, so training and per-epoch evaluation never see test
@@ -472,4 +548,27 @@ def test_history_survives_mid_run_crash(tmp_path: Path) -> None:
 
     saved = MetricsAnalyzer.load_history(str(history_path))
     assert [r.epoch for r in saved.epochs] == [1, 2]
-    assert not history_path.with_name(f"{history_path.name}.tmp").exists()
+    assert list(history_path.parent.glob("*.tmp")) == []
+
+
+def test_interrupted_checkpoint_save_leaves_the_run_not_done(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Validates that a process killed while saving the checkpoint leaves no
+    checkpoint file and no temporary file, so `is_done` stays False and a
+    restarted shard trains the run again instead of skipping it."""
+    trainer, _ = _build_history_trainer(tmp_path, nn.BCEWithLogitsLoss(), eval_every=1)
+
+    def partial_save(obj: object, path: str) -> None:
+        with open(path, "wb") as handle:
+            handle.write(b"partial")
+        raise RuntimeError("killed during save")
+
+    monkeypatch.setattr(torch, "save", partial_save)
+
+    with pytest.raises(RuntimeError, match="killed during save"):
+        trainer.train()
+
+    checkpoint = Path(trainer.layout.checkpoint_path(trainer.spec))
+    assert not trainer.layout.is_done(trainer.spec)
+    assert list(checkpoint.parent.glob("*")) == []

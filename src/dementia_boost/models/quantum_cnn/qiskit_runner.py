@@ -3,8 +3,8 @@
 Owns a single responsibility: given a circuit, its Pauli observables, and a
 batch of parameter values, return the expectation values. Which
 `BaseEstimatorV2` implementation executes the circuit is a dependency chosen by
-the caller, mirroring how `resolve_quantum_device` selects the PennyLane
-device. Gradient estimation stays with the layer that uses this runner.
+the caller (`resolve_qiskit_estimator`). Gradient estimation stays with the
+layer that uses this runner.
 """
 
 from collections.abc import Sequence
@@ -29,6 +29,7 @@ _UNSAFE_AER_GATES: tuple[str, ...] = ("cry", "crz", "cp")
 
 def resolve_qiskit_estimator(
     estimator: BaseEstimatorV2 | None = None,
+    max_threads: int | None = None,
 ) -> BaseEstimatorV2:
     """Resolves the Qiskit Primitives V2 estimator that runs the circuits.
 
@@ -40,6 +41,10 @@ def resolve_qiskit_estimator(
     Args:
         estimator: Optional pre-built estimator, returned unchanged. If None,
             resolves to a noiseless Aer state-vector `EstimatorV2`.
+        max_threads: Most threads the default Aer estimator may use (its
+            `max_parallel_threads`), for example 1 when one process runs per
+            core. If None, Aer uses every core. Ignored when `estimator` is
+            given.
 
     Returns:
         The estimator to execute circuits with.
@@ -47,7 +52,10 @@ def resolve_qiskit_estimator(
     if estimator is not None:
         return estimator
 
-    return AerEstimator(options={"backend_options": {"method": "statevector"}})
+    backend_options: dict[str, object] = {"method": "statevector"}
+    if max_threads is not None:
+        backend_options["max_parallel_threads"] = max_threads
+    return AerEstimator(options={"backend_options": backend_options})
 
 
 class QiskitExpectationRunner:

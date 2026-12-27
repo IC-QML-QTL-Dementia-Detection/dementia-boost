@@ -9,7 +9,7 @@ cannot go stale.
 
 import csv
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from dementia_boost.core.identity import config_id, label
@@ -27,8 +27,9 @@ def configuration_rows(runs: Sequence[TrainingHistory]) -> list[dict[str, Any]]:
         runs: Histories, for example from `load_runs`.
 
     Returns:
-        Rows with `paradigm`, `config_id`, `label`, `split_id`, `n_runs`, and
-        the comma-separated `seeds`.
+        Rows with `paradigm`, `config_id`, `label`, `split_id`, `n_runs`
+        (every fold and seed), and the comma-separated distinct `folds` and
+        `seeds`, ascending.
     """
     rows: list[dict[str, Any]] = []
     for configuration, members in group_by_config(list(runs)).items():
@@ -40,10 +41,25 @@ def configuration_rows(runs: Sequence[TrainingHistory]) -> list[dict[str, Any]]:
                 "label": label(first, include_seed=False),
                 "split_id": first.split_id,
                 "n_runs": len(members),
-                "seeds": ",".join(str(run.spec.seed) for run in members),
+                "folds": _distinct(run.spec.fold for run in members),
+                "seeds": _distinct(run.spec.seed for run in members),
             }
         )
     return rows
+
+
+def _distinct(values: Iterable[int | None]) -> str:
+    """Joins the distinct values, ascending, with commas.
+
+    Args:
+        values: Folds or seeds.
+
+    Returns:
+        For example `0,1,2`.
+    """
+    return ",".join(
+        str(value) for value in sorted({v for v in values if v is not None})
+    )
 
 
 def run_rows(
@@ -56,13 +72,15 @@ def run_rows(
         layout: The layout that gives each run's file paths.
 
     Returns:
-        Rows with `paradigm`, `config_id`, `seed`, `run_id`, `finished` (whether
-        the checkpoint exists), and the `history` and `checkpoint` paths.
+        Rows with `paradigm`, `config_id`, `fold`, `seed`, `run_id`, `finished`
+        (whether the checkpoint exists), and the `history` and `checkpoint`
+        paths.
     """
     return [
         {
             "paradigm": run.spec.paradigm.value,
             "config_id": config_id(run.spec),
+            "fold": run.spec.fold,
             "seed": run.spec.seed,
             "run_id": run.run_id,
             "finished": "yes" if layout.is_done(run.spec) else "no",
@@ -109,7 +127,12 @@ def find_matches(
                     "label": payload["label"],
                     "spec": payload["spec"],
                     "runs": [
-                        {"seed": run.spec.seed, "run_id": run.run_id} for run in members
+                        {
+                            "fold": run.spec.fold,
+                            "seed": run.spec.seed,
+                            "run_id": run.run_id,
+                        }
+                        for run in members
                     ],
                     "files": {"config": layout.config_path(first)},
                 }

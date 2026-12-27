@@ -9,14 +9,13 @@ This module validates:
   the SPSA perturbations.
 - ``QiskitQuantumClassifierHead`` end-to-end forward/backward pass and
   Glorot init isolation from quantum circuit weights.
-- Input and weight dependence of the circuit output, and agreement of the
-  PennyLane and Qiskit layers on identical parameters.
+
+Input and weight dependence of the circuit output, and the agreement of the
+default Aer estimator with the reference, are checked on every registered
+circuit in ``test_circuit_acceptance.py``.
 
 Regression coverage
 --------------------
-- The circuit degenerating into a constant function (every `<Z_i>` equal to
-  1, zero gradients), as the paper's gate sequence does without a Hadamard
-  layer.
 - Drift in the ansatz's theta/gamma/beta parameter counts breaking dynamic
   qubit/layer configuration.
 - Parameter or qubit ordering mismatches between the layer's flat weight
@@ -30,6 +29,7 @@ Regression coverage
 import math
 from collections.abc import Iterable
 
+import pytest
 import torch
 from qiskit.circuit import QuantumCircuit
 from qiskit.primitives import (
@@ -40,13 +40,8 @@ from qiskit.primitives import (
 )
 from qiskit.primitives.containers.estimator_pub import EstimatorPubLike
 from qiskit.quantum_info import Statevector
-from qiskit_aer.primitives import EstimatorV2 as AerEstimator
 
-from dementia_boost.models.quantum_cnn import (
-    QiskitExpectationRunner,
-    QiskitQuantumClassifierHead,
-)
-from dementia_boost.models.quantum_cnn.pennylane_circuit import create_quantum_layer
+from dementia_boost.models.quantum_cnn import QiskitQuantumClassifierHead
 from dementia_boost.models.quantum_cnn.qiskit_circuit import build_qiskit_ansatz
 from dementia_boost.models.quantum_cnn.qiskit_layer import (
     QiskitQuantumLayer,
@@ -54,11 +49,8 @@ from dementia_boost.models.quantum_cnn.qiskit_layer import (
 )
 
 _EXPECTATION_TOLERANCE: float = 1e-5
-_PARITY_TOLERANCE: float = 1e-10
 _FINITE_DIFFERENCE_STEP: float = 1e-3
 _MIN_SPSA_COSINE_SIMILARITY: float = 0.9
-_MIN_SPREAD: float = 1e-3
-_MIN_GRADIENT: float = 1e-6
 
 
 def _layer(n_qubits: int, n_layers: int, seed: int) -> QiskitQuantumLayer:
@@ -151,30 +143,47 @@ def _finite_difference_gradients(
     return input_grad, weight_grad
 
 
+def _instructions(
+    circuit: QuantumCircuit,
+) -> list[tuple[str, tuple[int, ...], tuple[str, ...]]]:
+    """Lists a circuit's gates as `(name, qubit indices, parameter names)`."""
+    return [
+        (
+            instruction.operation.name,
+            tuple(circuit.find_bit(qubit).index for qubit in instruction.qubits),
+            tuple(str(param) for param in instruction.operation.params),
+        )
+        for instruction in circuit.data
+    ]
+
+
+def _angle_embedding_gates(
+    n_qubits: int,
+) -> list[tuple[str, tuple[int, ...], tuple[str, ...]]]:
+    """Lists the gates of the `angle` embedding: Hadamards, then `RZ(x_i)`."""
+    gates = [("h", (q,), ()) for q in range(n_qubits)]
+    gates += [("rz", (q,), (f"x[{q}]",)) for q in range(n_qubits)]
+    return gates
+
+
+def _paper_layer_gates(
+    n_qubits: int, layer: int
+) -> list[tuple[str, tuple[int, ...], tuple[str, ...]]]:
+    """Lists the gates of one layer of the base paper's block, written out by
+    hand: `RZ(theta)`, the CNOT ring, `RZ(gamma)`, the CRY ring."""
+    offset = layer * n_qubits
+    gates = [("rz", (q,), (f"theta[{offset + q}]",)) for q in range(n_qubits)]
+    gates += [("cx", (q, (q + 1) % n_qubits), ()) for q in range(n_qubits)]
+    gates += [("rz", (q,), (f"gamma[{offset + q}]",)) for q in range(n_qubits)]
+    gates += [
+        ("cry", ((q + 1) % n_qubits, q), (f"beta[{offset + q}]",))
+        for q in range(n_qubits)
+    ]
+    return gates
+
+
 class TestQiskitAnsatzConstruction:
     """Validates the static shape and parameter contract of the ansatz."""
-
-    def test_wire_count_gate_count_and_parameter_counts(self) -> None:
-        """Asserts qubit count, per-layer gate counts, theta/gamma/beta
-        parameter vector sizes, and observable count match the Bhowmik et
-        al. (2025) formulation for a fixed configuration."""
-        n_qubits, n_layers = 6, 4
-        circuit, input_params, weight_params, observables = build_qiskit_ansatz(
-            n_qubits=n_qubits,
-            n_layers=n_layers,
-        )
-
-        assert circuit.num_qubits == n_qubits
-        assert len(input_params) == n_qubits
-
-        theta, gamma, beta = weight_params
-        assert len(theta) == n_layers * n_qubits
-        assert len(gamma) == n_layers * n_qubits
-        assert len(beta) == n_layers * n_qubits
-
-        assert len(observables) == n_qubits
-        for observable in observables:
-            assert observable.num_qubits == n_qubits
 
     def test_observables_are_single_qubit_pauli_z(self) -> None:
         """Asserts each observable is a weight-one Pauli-Z string, isolating
@@ -187,6 +196,133 @@ class TestQiskitAnsatzConstruction:
             assert label.count("Z") == 1
             assert label.count("I") == n_qubits - 1
 
+    def test_paper_block_keeps_the_gate_and_weight_order(self) -> None:
+        """Asserts the registered `paper` block builds exactly the base paper's
+        gate sequence after the Hadamard and RZ embedding, with the weights in
+        the flat `[theta, gamma, beta]` order that saved checkpoints rely on."""
+        n_qubits, n_layers = 3, 2
+        circuit, _, weight_params, _ = build_qiskit_ansatz(
+            n_qubits=n_qubits, n_layers=n_layers, block="paper"
+        )
+
+        expected = _angle_embedding_gates(n_qubits)
+        for layer in range(n_layers):
+            expected += _paper_layer_gates(n_qubits, layer)
+
+        assert _instructions(circuit) == expected
+        assert [vector.name for vector in weight_params] == ["theta", "gamma", "beta"]
+
+    def test_reupload_repeats_the_embedding_before_every_layer(self) -> None:
+        """Asserts that re-uploading applies the whole embedding, Hadamard
+        included, before each layer, reusing the same input parameters, so the
+        input width and the weights stay those of the plain circuit."""
+        n_qubits, n_layers = 3, 2
+        circuit, input_params, weight_params, _ = build_qiskit_ansatz(
+            n_qubits=n_qubits, n_layers=n_layers, reupload=True
+        )
+        _, plain_inputs, plain_weights, _ = build_qiskit_ansatz(
+            n_qubits=n_qubits, n_layers=n_layers
+        )
+
+        expected = []
+        for layer in range(n_layers):
+            expected += _angle_embedding_gates(n_qubits)
+            expected += _paper_layer_gates(n_qubits, layer)
+
+        assert _instructions(circuit) == expected
+        assert len(input_params) == len(plain_inputs)
+        assert [len(v) for v in weight_params] == [len(v) for v in plain_weights]
+
+    def test_reupload_with_one_layer_is_the_plain_circuit(self) -> None:
+        """Asserts that with a single layer there is nothing to repeat."""
+        reuploaded, *_ = build_qiskit_ansatz(n_qubits=3, n_layers=1, reupload=True)
+        plain, *_ = build_qiskit_ansatz(n_qubits=3, n_layers=1)
+
+        assert _instructions(reuploaded) == _instructions(plain)
+
+    @pytest.mark.parametrize(
+        ("block", "pairs"),
+        [
+            ("hardware_efficient_linear", [(0, 1), (1, 2)]),
+            ("hardware_efficient_ring", [(0, 1), (1, 2), (2, 0)]),
+            ("hardware_efficient_full", [(0, 1), (0, 2), (1, 2)]),
+        ],
+    )
+    def test_hardware_efficient_blocks(
+        self, block: str, pairs: list[tuple[int, int]]
+    ) -> None:
+        """Asserts `RY(theta)` and `RZ(phi)` on every qubit, then CNOTs over the
+        entanglement pattern, with the weights laid out as `[theta, phi]`."""
+        n_qubits, n_layers = 3, 2
+        circuit, _, weight_params, _ = build_qiskit_ansatz(
+            n_qubits=n_qubits, n_layers=n_layers, block=block
+        )
+
+        expected = _angle_embedding_gates(n_qubits)
+        for layer in range(n_layers):
+            offset = layer * n_qubits
+            expected += [
+                ("ry", (q,), (f"theta[{offset + q}]",)) for q in range(n_qubits)
+            ]
+            expected += [("rz", (q,), (f"phi[{offset + q}]",)) for q in range(n_qubits)]
+            expected += [("cx", pair, ()) for pair in pairs]
+
+        assert _instructions(circuit) == expected
+        assert [vector.name for vector in weight_params] == ["theta", "phi"]
+
+    def test_strongly_entangling_block(self) -> None:
+        """Asserts `RZ(phi) RY(theta) RZ(omega)` on each qubit, then a CNOT ring
+        `i -> (i + r) mod n` whose range `r` is 1 in the first layer and 2 in
+        the second (PennyLane's `StronglyEntanglingLayers` rule), with the
+        weights laid out as `[phi, theta, omega]`."""
+        n_qubits, n_layers = 3, 2
+        circuit, _, weight_params, _ = build_qiskit_ansatz(
+            n_qubits=n_qubits, n_layers=n_layers, block="strongly_entangling"
+        )
+
+        expected = _angle_embedding_gates(n_qubits)
+        for layer, shift in ((0, 1), (1, 2)):
+            offset = layer * n_qubits
+            for q in range(n_qubits):
+                expected += [
+                    ("rz", (q,), (f"phi[{offset + q}]",)),
+                    ("ry", (q,), (f"theta[{offset + q}]",)),
+                    ("rz", (q,), (f"omega[{offset + q}]",)),
+                ]
+            expected += [("cx", (q, (q + shift) % n_qubits), ()) for q in range(3)]
+
+        assert _instructions(circuit) == expected
+        assert [vector.name for vector in weight_params] == ["phi", "theta", "omega"]
+
+    def test_trainable_zz_block(self) -> None:
+        """Asserts trainable `RZZ(w)` on neighbouring pairs, then `RX(alpha)` on
+        each qubit, with `n - 1` couplings and `n` rotations per layer, laid
+        out as `[w, alpha]`."""
+        n_qubits, n_layers = 3, 2
+        circuit, _, weight_params, _ = build_qiskit_ansatz(
+            n_qubits=n_qubits, n_layers=n_layers, block="trainable_zz"
+        )
+
+        expected = _angle_embedding_gates(n_qubits)
+        for layer in range(n_layers):
+            expected += [
+                ("rzz", (i, i + 1), (f"w[{layer * (n_qubits - 1) + i}]",))
+                for i in range(n_qubits - 1)
+            ]
+            expected += [
+                ("rx", (q,), (f"alpha[{layer * n_qubits + q}]",))
+                for q in range(n_qubits)
+            ]
+
+        assert _instructions(circuit) == expected
+        assert [vector.name for vector in weight_params] == ["w", "alpha"]
+        assert [len(vector) for vector in weight_params] == [4, 6]
+
+    def test_unknown_block_is_refused(self) -> None:
+        """Asserts an unregistered block name raises with the available names."""
+        with pytest.raises(ValueError, match="paper"):
+            build_qiskit_ansatz(n_qubits=2, n_layers=1, block="missing")
+
 
 class TestQiskitAnsatzDynamicConfiguration:
     """Validates the ansatz adapts to varying qubit and layer counts."""
@@ -194,7 +330,7 @@ class TestQiskitAnsatzDynamicConfiguration:
     def test_parameter_counts_scale_with_qubits_and_layers(self) -> None:
         """Asserts theta/gamma/beta vector lengths and observable count
         scale linearly with `n_qubits` and `n_layers` across a grid of
-        representative configurations."""
+        representative configurations, including the paper's 6 x 4."""
         for n_qubits in (3, 6, 10):
             for n_layers in (2, 3, 4):
                 circuit, input_params, weight_params, observables = build_qiskit_ansatz(
@@ -204,7 +340,9 @@ class TestQiskitAnsatzDynamicConfiguration:
                 assert circuit.num_qubits == n_qubits
                 assert len(input_params) == n_qubits
                 assert len(observables) == n_qubits
+                assert all(op.num_qubits == n_qubits for op in observables)
 
+                assert len(weight_params) == 3
                 for vector in weight_params:
                     assert len(vector) == n_layers * n_qubits
 
@@ -228,83 +366,6 @@ class TestQiskitQuantumLayerForward:
         )
 
 
-class TestQiskitQuantumLayerInputDependence:
-    """Guards against the circuit degenerating into a constant function.
-
-    The paper's gate sequence applied to `|0...0>` keeps the state in the
-    `|0...0>` subspace, so every `<Z_i>` equals 1 for all inputs and weights.
-    """
-
-    def test_every_expectation_value_varies_with_the_inputs(self) -> None:
-        """Asserts that each qubit's `<Z_i>` takes clearly different values
-        across a batch of random inputs at fixed weights."""
-        n_qubits = 4
-        layer = _layer(n_qubits, n_layers=2, seed=0)
-
-        with torch.no_grad():
-            outputs = layer((torch.rand(32, n_qubits) - 0.5) * math.pi)
-
-        assert torch.all(outputs.std(dim=0) > _MIN_SPREAD)
-
-    def test_expectation_values_vary_with_the_weights(self) -> None:
-        """Asserts that two different weight draws give clearly different
-        outputs on the same inputs, so the trainable weights matter."""
-        n_qubits = 4
-        inputs = (torch.rand(8, n_qubits) - 0.5) * math.pi
-
-        def evaluate(seed: int) -> torch.Tensor:
-            torch.manual_seed(seed)
-            layer = _layer(n_qubits, n_layers=2, seed=0)
-            with torch.no_grad():
-                return layer(inputs)
-
-        assert (evaluate(0) - evaluate(1)).abs().max() > _MIN_SPREAD
-
-    def test_spsa_gradients_are_clearly_nonzero(self) -> None:
-        """Asserts the backward pass returns gradients well above float noise
-        for the circuit weights and the inputs, so training can move both."""
-        n_qubits = 3
-        layer = _layer(n_qubits, n_layers=2, seed=0)
-        inputs = ((torch.rand(8, n_qubits) - 0.5) * math.pi).requires_grad_()
-
-        output = layer(inputs)
-        (output * torch.randn_like(output)).sum().backward()
-
-        assert layer.weight.grad is not None
-        assert inputs.grad is not None
-        assert layer.weight.grad.abs().max() > _MIN_GRADIENT
-        assert inputs.grad.abs().max() > _MIN_GRADIENT
-
-
-class TestPennylaneQiskitParity:
-    """Validates that both frameworks evaluate the same circuit."""
-
-    def test_layers_agree_on_identical_inputs_and_weights(self) -> None:
-        """Binds the same angles and weights into the PennyLane layer and the
-        Qiskit layer and asserts equal `<Z_i>`. This pins the qubit ordering
-        of the observables and the mapping from PennyLane's
-        `(layer, kind, qubit)` weights to Qiskit's flat `[theta, gamma, beta]`
-        vector."""
-        n_qubits, n_layers = 3, 2
-        pennylane_layer = create_quantum_layer(
-            n_qubits=n_qubits, n_layers=n_layers, quantum_device="default.qubit"
-        )
-        qiskit_layer = _layer(n_qubits, n_layers, seed=0)
-
-        weights = pennylane_layer.weights.detach().double()
-        flat = torch.cat([weights[:, kind, :].flatten() for kind in range(3)])
-        qiskit_layer.weight.data = flat.to(qiskit_layer.weight.dtype)
-
-        inputs = ((torch.rand(4, n_qubits) - 0.5) * math.pi).double()
-        with torch.no_grad():
-            expected = pennylane_layer(inputs)
-            actual = qiskit_layer(inputs)
-
-        assert torch.allclose(
-            actual.double(), expected.double(), atol=_PARITY_TOLERANCE
-        )
-
-
 class TestQiskitQuantumLayerSpsaBackward:
     """Validates the loss-level SPSA backward pass of the autograd function."""
 
@@ -312,9 +373,13 @@ class TestQiskitQuantumLayerSpsaBackward:
         """Averages many SPSA backward passes (unbiased, so the mean converges
         to the true gradient) and asserts the cosine similarity with the exact
         finite-difference gradient of the same scalar loss, for both the
-        circuit weights and the upstream inputs."""
+        circuit weights and the upstream inputs. Runs on the default Aer
+        estimator, which the parity test pins to the reference."""
         n_qubits, n_layers, batch = 2, 1, 8
-        layer = _layer(n_qubits, n_layers, seed=0)
+        torch.manual_seed(0)
+        layer = create_qiskit_quantum_layer(
+            n_qubits=n_qubits, n_layers=n_layers, seed=0
+        )
         inputs = torch.randn(batch, n_qubits, requires_grad=True)
         upstream = torch.randn(batch, n_qubits)
 
@@ -379,33 +444,6 @@ class TestQiskitQuantumClassifierHeadEndToEnd:
         assert head.pre_net.weight.grad is not None
         assert head.post_net.weight.grad is not None
         assert head.qnn.weight.grad is not None
-
-
-class TestDefaultEstimatorParity:
-    """Validates the default Aer estimator against the reference estimator."""
-
-    def test_default_estimator_is_aer_and_matches_statevector_estimator(self) -> None:
-        """Asserts the default estimator is Aer's and that it returns the same
-        expectation values as `StatevectorEstimator` on identical parameters,
-        so a qiskit-aer upgrade cannot silently change the forward pass."""
-        n_qubits, n_layers, batch = 4, 2, 8
-        circuit, input_params, weight_vectors, observables = build_qiskit_ansatz(
-            n_qubits=n_qubits, n_layers=n_layers
-        )
-        parameters = (*input_params, *(p for vec in weight_vectors for p in vec))
-
-        default_runner = QiskitExpectationRunner(circuit, observables, parameters)
-        reference_runner = QiskitExpectationRunner(
-            circuit, observables, parameters, estimator=StatevectorEstimator()
-        )
-
-        values = torch.rand(batch, len(parameters), dtype=torch.float64) * 2 * math.pi
-        assert isinstance(default_runner.estimator, AerEstimator)
-        assert torch.allclose(
-            default_runner.expectation_values(values),
-            reference_runner.expectation_values(values),
-            atol=_PARITY_TOLERANCE,
-        )
 
 
 class _CountingEstimator(StatevectorEstimator):

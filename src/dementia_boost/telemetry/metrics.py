@@ -1,13 +1,14 @@
 """Classification metric computation, multi-run aggregation, and JSON serialization.
 
 This module provides data transfer objects (`EvaluationResult`, `AggregateMetrics`,
-`EpochRecord`, `TrainingHistory`) and the `MetricsAnalyzer` class to calculate
-standard binary classification metrics (Accuracy, Precision, Recall, F1, AUC,
-Confusion Matrix) and serialize summaries and training histories to disk.
+`GroupRecord`, `EpochRecord`, `TrainingHistory`) and the `MetricsAnalyzer` class
+to calculate standard binary classification metrics (Accuracy, Precision,
+Recall, F1, AUC, Confusion Matrix) and serialize summaries and training
+histories to disk.
 """
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -41,6 +42,9 @@ class EvaluationResult:
         confusion_matrix: 2x2 confusion matrix as a nested integer list.
         y_true: Ground-truth binary classification labels.
         y_prob: Predicted model probability values.
+        seed: Seed of the run, recorded by the evaluation so runs can be
+            paired by seed without reconstructing their IDs.
+        fold: Cross-validation fold of the run, recorded likewise.
     """
 
     run_id: str
@@ -53,6 +57,8 @@ class EvaluationResult:
     confusion_matrix: list[list[int]]
     y_true: list[int]
     y_prob: list[float]
+    seed: int | None = None
+    fold: int | None = None
 
 
 @dataclass
@@ -75,6 +81,28 @@ class AggregateMetrics:
 
 
 @dataclass
+class GroupRecord:
+    """Data transfer object storing one optimizer group's measurements in an epoch.
+
+    Attributes:
+        lr: Learning rate of the group during the epoch.
+        displacement_rms: Root mean square, over the group's weights, of their
+            change since the start of training, measured at the end of the
+            epoch (radians for the circuit weights).
+        displacement_max: Largest absolute change of one of the group's
+            weights since the start of training, at the end of the epoch.
+        grad_norm_mean: Mean over the epoch's optimization steps of the L2
+            norm of the group's gradient, as the optimizer received it (for the
+            circuit, the SPSA estimate).
+    """
+
+    lr: float
+    displacement_rms: float
+    displacement_max: float
+    grad_norm_mean: float
+
+
+@dataclass
 class EpochRecord:
     """Data transfer object storing the measurements of a single training epoch.
 
@@ -86,8 +114,11 @@ class EpochRecord:
             not evaluated.
         val_acc: Accuracy on the evaluation loader, or None if the epoch was
             not evaluated.
-        lr: Learning rate used during the epoch.
+        lr: Learning rate of the first optimizer group during the epoch (the
+            classical rate).
         duration_s: Wall-clock duration of the epoch in seconds.
+        groups: Measurements per named optimizer group, in the optimizer's
+            order, or None when they were not recorded.
     """
 
     epoch: int
@@ -97,6 +128,27 @@ class EpochRecord:
     val_acc: float | None
     lr: float
     duration_s: float
+    groups: dict[str, GroupRecord] | None = None
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> "EpochRecord":
+        """Rebuilds a record from its `dataclasses.asdict` form.
+
+        Args:
+            payload: The record as stored in a history file.
+
+        Returns:
+            The record, with its group measurements as `GroupRecord`s.
+        """
+        groups = payload.get("groups")
+        return cls(
+            **{
+                **payload,
+                "groups": None
+                if groups is None
+                else {name: GroupRecord(**group) for name, group in groups.items()},
+            }
+        )
 
 
 @dataclass
@@ -210,6 +262,8 @@ class MetricsAnalyzer:
         filepath: str,
         cohort: str,
         configuration: Mapping[str, Any],
+        subject_ids: Sequence[str] | None = None,
+        fold_subject_ids: Mapping[int, Sequence[str]] | None = None,
     ) -> None:
         """Serializes evaluation metrics and aggregate statistics to a JSON file.
 
@@ -217,10 +271,16 @@ class MetricsAnalyzer:
         - `cohort`: the cohort the metrics were measured on ("val" or "test"),
           so a consumer can refuse metrics from the wrong cohort.
         - `configuration`: the configuration the runs belong to (its ID, label,
-          and spec without the seed), so a report can group results and refuse
-          to mix splits without reading file names.
+          and spec without the run-only fields), so a report can group results
+          and refuse to mix splits without reading file names.
+        - `subject_ids`: the subject of each slice, in the order of every run's
+          `y_true` and `y_prob`, when every run shares one list (the test
+          cohort); null otherwise or when not given.
+        - `fold_subject_ids`: per fold (keys are the fold numbers as strings),
+          the subject of each slice of that fold's runs; null when not given.
         - `aggregated_statistics`: mapping metric names to summary statistics.
-        - `individual_runs`: list of per-run evaluation metric dictionaries.
+        - `individual_runs`: list of per-run evaluation metric dictionaries,
+          each with its seed and fold.
 
         Args:
             individual_results: List of per-run EvaluationResult objects.
@@ -228,10 +288,19 @@ class MetricsAnalyzer:
             filepath: Destination file path on disk.
             cohort: Name of the cohort the results were computed on.
             configuration: The configuration payload of the evaluated runs.
+            subject_ids: Optional subject of each evaluated slice, in slice
+                order, shared by every run.
+            fold_subject_ids: Optional subjects of each fold's slices.
         """
         payload = {
             "cohort": cohort,
             "configuration": dict(configuration),
+            "subject_ids": list(subject_ids) if subject_ids is not None else None,
+            "fold_subject_ids": (
+                {str(fold): list(ids) for fold, ids in fold_subject_ids.items()}
+                if fold_subject_ids is not None
+                else None
+            ),
             "aggregated_statistics": {k: asdict(v) for k, v in aggregated.items()},
             "individual_runs": [asdict(res) for res in individual_results],
         }
@@ -279,7 +348,7 @@ class MetricsAnalyzer:
 
         history = TrainingHistory(
             spec=identity.RunSpec.from_dict(payload["spec"]),
-            epochs=[EpochRecord(**record) for record in payload["epochs"]],
+            epochs=[EpochRecord.from_dict(record) for record in payload["epochs"]],
             extras=payload["extras"],
         )
         if payload["run_id"] != history.run_id:

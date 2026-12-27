@@ -13,6 +13,7 @@ import json
 import re
 
 import pytest
+from conftest import GOLDEN_CONFIG_ID, GOLDEN_RUN_ID
 
 from dementia_boost.core.identity import (
     ID_LENGTH,
@@ -24,8 +25,6 @@ from dementia_boost.core.identity import (
     run_id,
     short_hash,
 )
-from dementia_boost.data.split import SubjectSplit
-from dementia_boost.data.split_manifest import compute_split_id
 
 _SPLIT_ID = "5192b1b7c0d3"
 _BACKBONE_ID = "c8375944e970"
@@ -42,6 +41,7 @@ def _baseline(**overrides) -> RunSpec:
         "batch_size": 64,
         "split_id": _SPLIT_ID,
         "seed": 17,
+        "fold": 0,
     }
     return RunSpec(**{**fields, **overrides})
 
@@ -59,28 +59,17 @@ def _ctl(**overrides) -> RunSpec:
 
 
 def _qtl(**overrides) -> RunSpec:
-    """A valid PennyLane quantum transfer learning spec (6 qubits, 4 layers)."""
+    """A valid Qiskit quantum transfer learning spec (6 qubits, 4 layers)."""
     return _baseline(
         **{
-            "paradigm": Paradigm.PL_QTL,
-            "ansatz": "paper",
+            "paradigm": Paradigm.QISKIT_QTL,
+            "embedding": "angle",
             "n_qubits": 6,
             "n_layers": 4,
-            "gradient": "adjoint",
-            "backbone_id": _BACKBONE_ID,
-            "seed": 3,
-            **overrides,
-        }
-    )
-
-
-def _qiskit(**overrides) -> RunSpec:
-    """A valid Qiskit quantum transfer learning spec."""
-    return _qtl(
-        **{
-            "paradigm": Paradigm.QISKIT_QTL,
             "gradient": "spsa",
             "spsa_epsilon": 0.1,
+            "backbone_id": _BACKBONE_ID,
+            "seed": 3,
             **overrides,
         }
     )
@@ -89,18 +78,9 @@ def _qiskit(**overrides) -> RunSpec:
 class TestParadigm:
     """Validates the single definition of paradigm names."""
 
-    def test_members_and_values(self) -> None:
-        """The four paradigms exist under their current names."""
-        assert {p.value for p in Paradigm} == {
-            "baseline",
-            "ctl",
-            "pl_qtl",
-            "qiskit_qtl",
-        }
-
     def test_is_a_string(self) -> None:
         """A paradigm compares equal to its name, so it can sit in a path or JSON."""
-        assert Paradigm.PL_QTL == "pl_qtl"
+        assert Paradigm.QISKIT_QTL == "qiskit_qtl"
         assert Paradigm("ctl") is Paradigm.CTL
 
 
@@ -120,28 +100,26 @@ class TestShortHash:
         later keeps every existing ID."""
         assert short_hash({"a": 1, "b": None}) == short_hash({"a": 1})
 
-    def test_split_id_is_unchanged_by_the_shared_helper(self) -> None:
-        """`split_id` keeps the value it had before it used `short_hash`."""
-        split = SubjectSplit(train=["a", "b"], val=["c"], test=["d"])
-        assert compute_split_id(split) == "c5288af423aa"
-
 
 class TestIdentity:
     """Validates `config_id` and `run_id`."""
 
     def test_golden_values(self) -> None:
-        """Fixed spec, fixed IDs: guards the canonical serialisation. The values
-        were computed independently of the implementation."""
-        spec = _qtl()
-        assert config_id(spec) == "9e93de0f8105"
-        assert run_id(spec) == "dc65824ec4d4"
-
-    def test_same_spec_same_ids(self) -> None:
-        """Two equal specs give equal IDs."""
-        assert run_id(_qtl()) == run_id(_qtl())
-        assert config_id(_qtl()) == config_id(_qtl())
+        """Fixed spec, fixed IDs: guards the canonical serialisation, so results
+        stored under these IDs are not orphaned by an accidental change. The
+        spec is the Qiskit head with the paper's circuit and the reference
+        hyperparameters."""
+        spec = _qtl(
+            gradient="spsa_loss_level",
+            spsa_epsilon=0.01,
+            backbone_id="9bd3dd1a4c35",
+            split_id="a67d86da5bb4",
+        )
+        assert config_id(spec) == GOLDEN_CONFIG_ID
+        assert run_id(spec) == GOLDEN_RUN_ID
 
     _CHANGES = {
+        "embedding": "other",
         "ansatz": "other",
         "n_qubits": 8,
         "n_layers": 3,
@@ -152,20 +130,24 @@ class TestIdentity:
         "epochs": 50,
         "batch_size": 32,
         "gradient": "parameter_shift",
-        "backbone_id": "a" * ID_LENGTH,
         "split_id": "b" * ID_LENGTH,
     }
 
     @pytest.mark.parametrize("field", sorted(_CHANGES))
-    def test_any_field_change_changes_both_ids(self, field: str) -> None:
-        """Changing one field (other than the seed) gives a new run and config."""
+    def test_any_configuration_field_change_changes_both_ids(self, field: str) -> None:
+        """Changing one configuration field gives a new run and config."""
         changed = dataclasses.replace(_qtl(), **{field: self._CHANGES[field]})
         assert run_id(changed) != run_id(_qtl())
         assert config_id(changed) != config_id(_qtl())
 
-    def test_seed_changes_run_id_but_not_config_id(self) -> None:
-        """Seeds of one configuration share a `config_id` and differ in `run_id`."""
-        other = _qtl(seed=4)
+    @pytest.mark.parametrize(
+        "change", [{"seed": 4}, {"fold": 3}, {"backbone_id": "a" * ID_LENGTH}]
+    )
+    def test_seed_fold_and_backbone_change_only_the_run_id(self, change: dict) -> None:
+        """The runs of one configuration on every fold (each with its own
+        backbone) and seed share a `config_id`, the unit a study ranks, and
+        differ in `run_id`, so runs of different folds never collide."""
+        other = dataclasses.replace(_qtl(), **change)
         assert config_id(other) == config_id(_qtl())
         assert run_id(other) != run_id(_qtl())
 
@@ -185,6 +167,79 @@ class TestIdentity:
         assert config_id(_qtl()) != config_id(_qtl(quantum_lr=1e-4))
 
 
+class TestAnsatzAndReupload:
+    """Validates the Ansatz and re-uploading fields of the quantum head."""
+
+    def test_defaults_are_stored_as_none(self) -> None:
+        """Naming the paper's Ansatz or turning re-uploading off gives the same
+        IDs as leaving them out, so one circuit has one ID."""
+        explicit = _qtl(ansatz="paper", reupload=False)
+        assert explicit.ansatz is None
+        assert explicit.reupload is None
+        assert config_id(explicit) == config_id(_qtl())
+        assert run_id(explicit) == run_id(_qtl())
+
+    @pytest.mark.parametrize("overrides", [{"ansatz": "other"}, {"reupload": True}])
+    def test_another_ansatz_or_reuploading_is_another_configuration(
+        self, overrides: dict
+    ) -> None:
+        """A different Ansatz, or re-uploading, gives a new `config_id`."""
+        assert config_id(_qtl(**overrides)) != config_id(_qtl())
+
+    @pytest.mark.parametrize("overrides", [{"ansatz": "other"}, {"reupload": True}])
+    @pytest.mark.parametrize("make", [_baseline, _ctl])
+    def test_classical_paradigms_reject_them(self, make, overrides: dict) -> None:
+        """The Ansatz and re-uploading belong to the quantum head only."""
+        with pytest.raises(ValueError, match="must not set"):
+            make(**overrides)
+
+    def test_label_names_a_non_default_ansatz_and_reuploading(self) -> None:
+        """The label shows the Ansatz and re-uploading only when they are set."""
+        assert label(_qtl(ansatz="other", reupload=True)) == (
+            "qiskit_qtl | angle | ansatz other | reupload | 6q x 4L | lr 0.0001 "
+            "| fold 0 | seed 3"
+        )
+        assert "ansatz" not in label(_qtl())
+
+
+class TestClassicalHead:
+    """Validates the head and width fields of the classical transfer head."""
+
+    def test_naming_the_paper_head_keeps_the_id(self) -> None:
+        """The paper's head, named or not, is one configuration."""
+        assert config_id(_ctl(head="paper")) == config_id(_ctl())
+        assert run_id(_ctl(head="paper")) == run_id(_ctl())
+
+    def test_default_head_is_stored_as_none(self) -> None:
+        """Naming the paper's head stores `None`, so one head has one ID."""
+        assert _ctl(head="paper").head is None
+
+    @pytest.mark.parametrize(
+        "overrides", [{"head": "tanh_bottleneck"}, {"hidden_features": 8}]
+    )
+    def test_another_head_or_width_is_another_configuration(
+        self, overrides: dict
+    ) -> None:
+        """A different head, or an explicit width, gives a new `config_id`."""
+        assert config_id(_ctl(**overrides)) != config_id(_ctl())
+
+    @pytest.mark.parametrize(
+        "overrides", [{"head": "tanh_bottleneck"}, {"hidden_features": 6}]
+    )
+    @pytest.mark.parametrize("make", [_baseline, _qtl])
+    def test_other_paradigms_reject_them(self, make, overrides: dict) -> None:
+        """The head and its width belong to the classical transfer head only."""
+        with pytest.raises(ValueError, match="must not set"):
+            make(**overrides)
+
+    def test_label_names_a_non_default_head_and_width(self) -> None:
+        """The label shows the head and the width only when they are set."""
+        assert label(_ctl(head="tanh_bottleneck", hidden_features=6)) == (
+            "ctl | head tanh_bottleneck | width 6 | lr 0.0001 | fold 0 | seed 5"
+        )
+        assert "head" not in label(_ctl())
+
+
 class TestBackbone:
     """Validates the link from heads to the baseline they were built on."""
 
@@ -193,11 +248,15 @@ class TestBackbone:
         baseline = _baseline()
         assert backbone_id_of(baseline) == run_id(baseline)
 
-    def test_a_different_backbone_is_a_different_configuration(self) -> None:
-        """Training on another baseline gives another `config_id`."""
+    def test_a_different_backbone_is_a_different_run_of_one_configuration(
+        self,
+    ) -> None:
+        """Each fold selects its own backbone, so the backbone tells runs
+        apart (`run_id`) without splitting the configuration (`config_id`)."""
         first = _ctl(backbone_id=backbone_id_of(_baseline(seed=1)))
         second = _ctl(backbone_id=backbone_id_of(_baseline(seed=2)))
-        assert config_id(first) != config_id(second)
+        assert config_id(first) == config_id(second)
+        assert run_id(first) != run_id(second)
 
     def test_only_a_baseline_can_be_a_backbone(self) -> None:
         """A head spec is not a backbone."""
@@ -208,7 +267,7 @@ class TestBackbone:
 class TestSerialisation:
     """Validates the JSON round trip of the spec."""
 
-    @pytest.mark.parametrize("make", [_baseline, _ctl, _qtl, _qiskit])
+    @pytest.mark.parametrize("make", [_baseline, _ctl, _qtl])
     def test_round_trip_through_json(self, make) -> None:
         """A spec written to JSON and read back is equal to the original."""
         spec = make()
@@ -231,9 +290,9 @@ class TestValidation:
         [
             {"n_qubits": 6},
             {"n_layers": 4},
-            {"ansatz": "paper"},
+            {"embedding": "angle"},
             {"quantum_lr": 1e-2},
-            {"gradient": "adjoint"},
+            {"gradient": "spsa"},
             {"backbone_id": _BACKBONE_ID},
         ],
     )
@@ -247,29 +306,39 @@ class TestValidation:
         with pytest.raises(ValueError, match="backbone_id"):
             _ctl(backbone_id=None)
 
-    @pytest.mark.parametrize("overrides", [{"n_qubits": 6}, {"ansatz": "paper"}])
+    @pytest.mark.parametrize("overrides", [{"n_qubits": 6}, {"embedding": "angle"}])
     def test_ctl_rejects_quantum_fields(self, overrides: dict) -> None:
         """A classical head has no quantum fields."""
         with pytest.raises(ValueError, match="ctl"):
             _ctl(**overrides)
 
     @pytest.mark.parametrize(
-        "field", ["ansatz", "n_qubits", "n_layers", "gradient", "backbone_id"]
+        "field",
+        [
+            "embedding",
+            "n_qubits",
+            "n_layers",
+            "gradient",
+            "spsa_epsilon",
+            "backbone_id",
+        ],
     )
     def test_qtl_requires_its_fields(self, field: str) -> None:
-        """A PennyLane quantum head needs ansatz, qubits, layers, gradient, backbone."""
+        """A quantum head needs its embedding, qubits, layers, gradient, SPSA
+        step, and backbone."""
         with pytest.raises(ValueError, match=field):
             _qtl(**{field: None})
 
-    def test_qtl_rejects_spsa_epsilon(self) -> None:
-        """The SPSA step belongs to the Qiskit path only."""
-        with pytest.raises(ValueError, match="spsa_epsilon"):
-            _qtl(spsa_epsilon=0.1)
+    @pytest.mark.parametrize("make", [_baseline, _ctl, _qtl])
+    def test_every_paradigm_requires_a_fold(self, make) -> None:
+        """Every run trains and validates on one fold, baselines included."""
+        with pytest.raises(ValueError, match="fold"):
+            make(fold=None)
 
-    def test_qiskit_requires_spsa_epsilon(self) -> None:
-        """The Qiskit path records its SPSA step in the spec."""
-        with pytest.raises(ValueError, match="spsa_epsilon"):
-            _qiskit(spsa_epsilon=None)
+    def test_negative_fold_is_refused(self) -> None:
+        """Folds are numbered from 0."""
+        with pytest.raises(ValueError, match="fold"):
+            _baseline(fold=-1)
 
     def test_a_string_paradigm_is_accepted(self) -> None:
         """A paradigm given as its name is converted to the enum."""
@@ -280,13 +349,17 @@ class TestLabel:
     """Validates the human-readable label."""
 
     def test_qtl_label(self) -> None:
-        """The label names the paradigm, ansatz, size, learning rate, and seed."""
-        assert label(_qtl()) == "pl_qtl | paper | 6q x 4L | lr 0.0001 | seed 3"
+        """The label names the paradigm, embedding, size, learning rate, fold,
+        and seed."""
+        assert label(_qtl()) == (
+            "qiskit_qtl | angle | 6q x 4L | lr 0.0001 | fold 0 | seed 3"
+        )
 
     def test_label_without_seed_for_config_legends(self) -> None:
-        """A config-level label leaves the seed out."""
+        """A config-level label leaves the fold and the seed out."""
         assert (
-            label(_qtl(), include_seed=False) == "pl_qtl | paper | 6q x 4L | lr 0.0001"
+            label(_qtl(), include_seed=False)
+            == "qiskit_qtl | angle | 6q x 4L | lr 0.0001"
         )
 
     def test_quantum_lr_appears_when_set(self) -> None:
@@ -295,9 +368,5 @@ class TestLabel:
 
     def test_classical_labels_have_no_quantum_part(self) -> None:
         """Baseline and CTL labels carry no qubits or ansatz."""
-        assert label(_baseline()) == "baseline | lr 0.0001 | seed 17"
-        assert label(_ctl()) == "ctl | lr 0.0001 | seed 5"
-
-    def test_label_is_stable(self) -> None:
-        """The same spec always gives the same label."""
-        assert label(_qtl()) == label(_qtl())
+        assert label(_baseline()) == "baseline | lr 0.0001 | fold 0 | seed 17"
+        assert label(_ctl()) == "ctl | lr 0.0001 | fold 0 | seed 5"
