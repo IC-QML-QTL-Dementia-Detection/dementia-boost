@@ -413,6 +413,12 @@ quantum_lr = [1e-4, 1e-3, 1e-2]
 - **Study manifest.** `data/results/studies/<name>.json` (`write_study_manifest`, written atomically when a shard starts) records the study name, the file's text and hash, the `split_id`, the folds and each fold's backbone `run_id`, the seed range, and per cell its `config_id` and the values its table varies, so analysis can select a study's configurations without long ID lists (`--study`, read by `read_study_manifest` in `telemetry/catalog.py`, section 5). An identical manifest is left as it is (every shard writes it); a different study file or other backbones under an existing name raise `StudyCollisionError`.
 - **Dry run.** `--dry-run` writes nothing and prints the cells with the runs done, the runs each shard still has to train with a time estimate (the median summed `duration_s` of finished runs of the cell, or of the study), and the configurations the study shares with other recorded studies (`overlapping_studies`). Shards of two such studies running at the same time would train the shared runs twice; that is safe, since the checkpoint write is atomic, but wastes time.
 
+**Search protocol.** A full factorial over every field is far too large, so the parameter search runs in stages, each a study file, each written after the previous stage's results: the circuit learning rate on the reference circuit first, then the circuits (embedding, Ansatz, re-uploading) at the chosen rate, then qubits and layers for the best circuits, and finally a confirmation of the selected cells and the reference on fresh seeds (20 to 39 per fold).
+
+- Every cell runs 20 seeds on each of the five folds. On the reference configurations, the spread of the paired seed differences gives a smallest detectable gap of about 0.017 in validation AUC-ROC at 20 seeds (80% power) and about 0.024 at 10, so the count stays at 20 in every stage.
+- Cells are ranked on validation AUC-ROC, each seed averaged over its folds first (`results_table.py`). A gap below 0.02 counts as a tie, stated before the runs, and every tied cell goes on to the next stage. Recall, F1, and accuracy are reported but not ranked on, since they depend on the 0.5 threshold.
+- The search stages are exploratory: they rank, and their comparisons against the reference (`compare_configurations.py --reference`) are read as screening. The confirmatory comparisons, and the only use of the test cohort, are in the confirmation stage, where the final configurations are reported on test next to validation.
+
 ---
 
 ## 5. Telemetry, Metric Aggregation & Evaluation Flow

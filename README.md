@@ -12,8 +12,8 @@ The core hypothesis is that a **Dressed Quantum Neural Network (DQNN)**, compose
 
 The 12-month plan (`docs/qtl_research_goals_activities.md`) has six activities: reproduce the paper's model (A1), implement alternative feature maps such as the $ZZ$-Feature Map (A2), optimise how the features are delivered to the circuit (A3), run on IBM quantum hardware (A4), measure noise resilience (A5), and write up the results (A6).
 
-- **A1, done.** OASIS-II ETL with a deterministic patient-level split, the LeNet baseline, classical transfer learning (CTL), and the Dressed Quantum Network on Qiskit, each over 100 seeds. A Hadamard layer precedes the RZ embedding, because the circuit as drawn in the paper is a constant function (`docs/architecture.md`, section 3.1). Results below.
-- **A2, in progress.** The RX embedding and the ZZ feature map (full and nearest-neighbour) run on the Qiskit head. Results below. The parameter study over embeddings, Ansätze, re-uploading, qubits, layers, and the circuit learning rate runs with patient-grouped cross-validation (five folds) and a fixed test cohort; its results are not in yet.
+- **A1, done.** OASIS-II ETL with a fixed patient-level test cohort and five patient-grouped cross-validation folds, the LeNet baseline, classical transfer learning (CTL), and the Dressed Quantum Network on Qiskit. A Hadamard layer precedes the RZ embedding, because the circuit as drawn in the paper is a constant function (`docs/architecture.md`, section 3.1). The reference results with cross-validation are below; the earlier single-split results are kept after them.
+- **A2, in progress.** The RX embedding and the ZZ feature map (full and nearest-neighbour) run on the Qiskit head (results on the earlier split below). The parameter study over the circuit learning rate, embeddings, Ansätze, re-uploading, qubits, and layers runs in stages under the cross-validation protocol; the results below are updated as each stage lands.
 
 ---
 
@@ -23,9 +23,67 @@ The code under `src/dementia_boost` is split into layers with one responsibility
 
 ---
 
-## Activity 1 Results
+## Results with Cross-Validation (preliminary)
 
-The numbers below come from 100 seeds per paradigm on one patient-level split of the OASIS-II subset (76 training, 19 validation, and 41 test subjects; 698, 171, and 365 slices). They were produced with that single split, before the code moved to cross-validation (Quickstart, section 2); the test cohort of the cross-validation scheme is the same 41 subjects, so new results stay comparable on test. Each paradigm has one configuration: learning rate 1e-4, 100 epochs, and for the quantum head 6 qubits and 4 layers. The transfer-learning heads use the baseline backbone selected on validation. Every cell is the mean ± standard deviation across seeds, and the last two columns are the change of each paradigm's mean against the baseline's mean, in percent. The values come from `data/results/metrics/comparative_report.json`.
+> [!NOTE]
+> **Preliminary results.** These are the reference configurations of the three paradigms under the cross-validation protocol, run on the full dataset before the parameter study. They are the reference the study is compared with, and this section is updated as each stage of the study lands. They still do not reproduce the base paper (73.1%, 86.4%, and 91.3% accuracy for the baseline, CTL, and QTL).
+
+**Setup.** A fixed test cohort of 41 subjects (365 slices; the same subjects as the earlier split below) and 95 development subjects in five patient-grouped folds of 19, 19, 19, 18, and 18 validated subjects, each fold with both classes (8 to 10 subjects per class); `OAS2_0001` and `OAS2_0002` are pinned to training, so 93 subjects are ever validated. Each fold has its own backbone, the best of 100 baseline seeds on that fold's validation cohort. Each head runs 20 seeds on every fold (100 runs per configuration); the baseline row covers all 500 baseline runs. Every configuration is the paper's reference: learning rate 1e-4 for every weight, `StepLR` 0.75 every 10 epochs, 100 epochs, batch 64; the quantum head uses the angle embedding and the `paper` Ansatz at 6 qubits and 4 layers. Cells are the mean $\pm$ standard deviation over every fold and seed, and the last two columns are the change of each paradigm's mean against the baseline's mean, in percent. The values come from the comparative report (`data/results/metrics/comparative_report.json`), the results table, and the paired comparisons (Quickstart, section 5).
+
+#### Test cohort (reference result)
+
+| Metric           | Baseline      | CTL           | Qiskit QTL    | CTL $\Delta$ vs Baseline (%) | Qiskit QTL $\Delta$ vs Baseline (%) |
+| :--------------- | :-----------: | :-----------: | :-----------: | :--------------------------: | :---------------------------------: |
+| **Accuracy**     | 0.600 $\pm$ 0.075 | 0.632 $\pm$ 0.038 | 0.634 $\pm$ 0.034 |             +5.3             |                +5.7                 |
+| **Precision**    | 0.494 $\pm$ 0.229 | 0.572 $\pm$ 0.175 | 0.609 $\pm$ 0.115 |            +15.9             |                +23.4                |
+| **Recall**       | 0.479 $\pm$ 0.288 | 0.425 $\pm$ 0.176 | 0.415 $\pm$ 0.135 |            -11.2             |                -13.4                |
+| **F1-Score**     | 0.461 $\pm$ 0.216 | 0.478 $\pm$ 0.167 | 0.484 $\pm$ 0.129 |             +3.7             |                +5.1                 |
+| **AUC-ROC**      | 0.648 $\pm$ 0.082 | 0.679 $\pm$ 0.045 | 0.687 $\pm$ 0.044 |             +4.8             |                +6.1                 |
+
+#### Validation cohort (development result)
+
+Each run is scored on its own fold's validation cohort, which also selected that fold's backbone.
+
+| Metric           | Baseline      | CTL           | Qiskit QTL    | CTL $\Delta$ vs Baseline (%) | Qiskit QTL $\Delta$ vs Baseline (%) |
+| :--------------- | :-----------: | :-----------: | :-----------: | :--------------------------: | :---------------------------------: |
+| **Accuracy**     | 0.580 $\pm$ 0.088 | 0.665 $\pm$ 0.070 | 0.679 $\pm$ 0.053 |            +14.5             |                +17.0                |
+| **Precision**    | 0.464 $\pm$ 0.240 | 0.655 $\pm$ 0.238 | 0.713 $\pm$ 0.169 |            +41.1             |                +53.6                |
+| **Recall**       | 0.442 $\pm$ 0.294 | 0.444 $\pm$ 0.214 | 0.439 $\pm$ 0.163 |             +0.4             |                -0.7                 |
+| **F1-Score**     | 0.424 $\pm$ 0.216 | 0.500 $\pm$ 0.195 | 0.524 $\pm$ 0.149 |            +18.1             |                +23.6                |
+| **AUC-ROC**      | 0.587 $\pm$ 0.095 | 0.684 $\pm$ 0.085 | 0.705 $\pm$ 0.062 |            +16.6             |                +20.3                |
+
+#### AUC-ROC in detail
+
+The 95% interval is over the seeds, each seed averaged over its five folds first (folds share training patients, so they are not independent replicates). The seed spread is the standard deviation of those seed means, the fold spread that of the fold means. The fold ensemble averages each seed's five fold models on the test slices. Single-class runs predict one class for every test slice. With these spreads, 20 seeds per fold detect a validation AUC-ROC gap of about 0.017 between two configurations, so the parameter study counts a gap below 0.02 as a tie.
+
+| | Validation (95% interval) | Test (95% interval) | Seed spread (val) | Fold spread (val) | Test, fold ensemble | Single-class runs (test) |
+| :-- | :-: | :-: | :-: | :-: | :-: | :-: |
+| **Baseline** | 0.587 [0.574, 0.599] | 0.648 [0.635, 0.661] | 0.062 | 0.047 | 0.684 | 148 of 500 |
+| **CTL** | 0.684 [0.676, 0.693] | 0.679 [0.671, 0.687] | 0.018 | 0.070 | 0.703 | 8 of 100 |
+| **Qiskit QTL** | 0.705 [0.697, 0.713] | 0.687 [0.680, 0.694] | 0.016 | 0.053 | 0.715 | 3 of 100 |
+
+![Test metric distributions over every fold and seed, baseline, CTL, and Qiskit QTL](docs/figures/cv_metric_comparison_test.png)
+
+![Validation AUC-ROC of the Qiskit QTL head by seed and fold, with seed and fold means](docs/figures/cv_fold_seed_auc_qiskit_qtl.png)
+
+![Paired validation AUC-ROC differences against CTL, one point per seed, with the Hodges-Lehmann estimate and 95% interval](docs/figures/cv_paired_auc_against_ctl.png)
+
+![Validation loss across paradigms, median and interquartile range over every fold and seed](docs/figures/cv_loss_comparison.png)
+
+### Observations (preliminary)
+
+- **Both heads beat the baseline; the quantum head and CTL are close.** Paired seed by seed (each seed averaged over its folds), the quantum head's validation AUC-ROC is above CTL's by 0.022 (Hodges-Lehmann estimate, 95% interval 0.009 to 0.036; 15 of 20 seeds; Holm-adjusted p = 0.016). On test the gap is 0.008 (interval -0.000 to 0.020; p = 0.29 after adjustment), and per patient 0.011 (bootstrap interval -0.017 to 0.045). These comparisons use the same seeds the search would use; a confirmation on fresh seeds comes at the end of the parameter study.
+- **The folds vary more than the seeds.** The quantum head's validation AUC-ROC ranges from 0.63 to 0.78 between fold means, against a seed spread of 0.016. Fold 0 is the hardest for every paradigm, and most of the quantum head's lead over CTL comes from it. On test the fold spread is small (0.015 to 0.026), since every fold model is scored on the same cohort.
+- **The quantum head collapses least.** 3 of 100 quantum runs predict a single class on test and none gives a constant output, against 8 and 4 for CTL and 148 and 90 of 500 for the baseline. Every quantum run reaches a validation AUC-ROC of at least 0.55.
+- **Its probabilities sit close to 0.5.** The quantum head has a higher validation loss than CTL (median 0.654 against 0.635) and a higher AUC-ROC, so it ranks the slices well with weakly separated probabilities. Averaged per patient on test, its recall is 0.092 below CTL's (interval -0.142 to -0.042), while slice-level recall ties. Threshold metrics are therefore reported, but configurations are ranked on AUC-ROC.
+- **At the paper's learning rate the circuit weights barely move.** Over 100 epochs the largest change of any circuit weight in any run is 0.028 rad (median root mean square 0.005 rad), against initial weights spread over $[-\pi, \pi]$ and the bound of about 0.044 rad that Adam and the scheduler allow (`docs/architecture.md`, section 4.1). The validation loss has flattened by epoch 100 (median change 0.0005 over the last 10 epochs) because the scheduler has shrunk the rate, not because training stopped early. The first stage of the parameter study trains the circuit weights at their own, larger rates.
+- **Part of the effect may still come from the 6-dimensional bottleneck** rather than the circuit; the classical control with the same bottleneck (`tanh_bottleneck`) runs with the parameter study.
+
+---
+
+## Activity 1 Results (earlier single split)
+
+The numbers below come from 100 seeds per paradigm on one patient-level split of the OASIS-II subset (76 training, 19 validation, and 41 test subjects; 698, 171, and 365 slices). They were produced with that single split, before the code moved to cross-validation (Quickstart, section 2), and are kept for comparison; the results above replace them. The test cohort of the cross-validation scheme is the same 41 subjects, so the test numbers stay comparable. Each paradigm has one configuration: learning rate 1e-4, 100 epochs, and for the quantum head 6 qubits and 4 layers. The transfer-learning heads use the baseline backbone selected on validation. Every cell is the mean $\pm$ standard deviation across seeds, and the last two columns are the change of each paradigm's mean against the baseline's mean, in percent. The values come from the comparative report of that run.
 
 > [!IMPORTANT]
 > **These results do not reproduce the base paper.** The paper reports 73.1% accuracy for the baseline, 86.4% for CTL, and 91.3% for QTL. Under the protocol used here, all three paradigms stay between 59% and 63% accuracy on test, and predicting the majority class (Nondemented) for every slice already gives 55.9%. We report the numbers as measured, and the next section lists the points where we deviate from the paper and why.
@@ -38,11 +96,11 @@ The test cohort is never used for training, monitoring, or selection.
 
 | Metric           | Baseline      | CTL           | Qiskit QTL    | CTL $\Delta$ vs Baseline (%) | Qiskit QTL $\Delta$ vs Baseline (%) |
 | :--------------- | :-----------: | :-----------: | :-----------: | :--------------------------: | :---------------------------------: |
-| **Accuracy**     | 0.595 ± 0.073 | 0.608 ± 0.031 | 0.625 ± 0.032 |             +2.3             |                +5.2                 |
-| **Precision**    | 0.494 ± 0.219 | 0.494 ± 0.232 | 0.607 ± 0.072 |             -0.1             |                +22.8                |
-| **Recall**       | 0.478 ± 0.284 | 0.356 ± 0.217 | 0.416 ± 0.124 |             -25.6            |                -13.0                |
-| **F1-Score**     | 0.459 ± 0.209 | 0.398 ± 0.209 | 0.485 ± 0.095 |             -13.4            |                +5.6                 |
-| **AUC-ROC**      | 0.639 ± 0.076 | 0.653 ± 0.045 | 0.663 ± 0.020 |             +2.2             |                +3.7                 |
+| **Accuracy**     | 0.595 $\pm$ 0.073 | 0.608 $\pm$ 0.031 | 0.625 $\pm$ 0.032 |             +2.3             |                +5.2                 |
+| **Precision**    | 0.494 $\pm$ 0.219 | 0.494 $\pm$ 0.232 | 0.607 $\pm$ 0.072 |             -0.1             |                +22.8                |
+| **Recall**       | 0.478 $\pm$ 0.284 | 0.356 $\pm$ 0.217 | 0.416 $\pm$ 0.124 |             -25.6            |                -13.0                |
+| **F1-Score**     | 0.459 $\pm$ 0.209 | 0.398 $\pm$ 0.209 | 0.485 $\pm$ 0.095 |             -13.4            |                +5.6                 |
+| **AUC-ROC**      | 0.639 $\pm$ 0.076 | 0.653 $\pm$ 0.045 | 0.663 $\pm$ 0.020 |             +2.2             |                +3.7                 |
 
 #### Validation cohort (development result)
 
@@ -50,19 +108,17 @@ The validation cohort selects the backbone and monitors training, so these value
 
 | Metric           | Baseline      | CTL           | Qiskit QTL    | CTL $\Delta$ vs Baseline (%) | Qiskit QTL $\Delta$ vs Baseline (%) |
 | :--------------- | :-----------: | :-----------: | :-----------: | :--------------------------: | :---------------------------------: |
-| **Accuracy**     | 0.628 ± 0.090 | 0.685 ± 0.077 | 0.720 ± 0.048 |             +8.9             |                +14.5                |
-| **Precision**    | 0.575 ± 0.263 | 0.689 ± 0.342 | 0.851 ± 0.129 |             +19.8            |                +48.0                |
-| **Recall**       | 0.511 ± 0.284 | 0.437 ± 0.243 | 0.496 ± 0.129 |             -14.5            |                 -2.9                |
-| **F1-Score**     | 0.510 ± 0.229 | 0.511 ± 0.253 | 0.610 ± 0.105 |             +0.2             |                +19.6                |
-| **AUC-ROC**      | 0.649 ± 0.088 | 0.739 ± 0.067 | 0.767 ± 0.029 |             +13.8            |                +18.1                |
+| **Accuracy**     | 0.628 $\pm$ 0.090 | 0.685 $\pm$ 0.077 | 0.720 $\pm$ 0.048 |             +8.9             |                +14.5                |
+| **Precision**    | 0.575 $\pm$ 0.263 | 0.689 $\pm$ 0.342 | 0.851 $\pm$ 0.129 |             +19.8            |                +48.0                |
+| **Recall**       | 0.511 $\pm$ 0.284 | 0.437 $\pm$ 0.243 | 0.496 $\pm$ 0.129 |             -14.5            |                 -2.9                |
+| **F1-Score**     | 0.510 $\pm$ 0.229 | 0.511 $\pm$ 0.253 | 0.610 $\pm$ 0.105 |             +0.2             |                +19.6                |
+| **AUC-ROC**      | 0.649 $\pm$ 0.088 | 0.739 $\pm$ 0.067 | 0.767 $\pm$ 0.029 |             +13.8            |                +18.1                |
 
-The report also gives the percentage changes against CTL. Relative changes of small, noisy means can look large (the recall of CTL is 0.356 ± 0.217), so read them next to the raw values and the spread.
+The report also gives the percentage changes against CTL. Relative changes of small, noisy means can look large (the recall of CTL is 0.356 $\pm$ 0.217), so read them next to the raw values and the spread.
 
 ![Validation loss across paradigms, median and interquartile range over seeds](docs/figures/loss_comparison.png)
 
 ![Test metrics of the baseline across seeds](docs/figures/baseline_metric_distribution.png)
-
-![Test metrics of the PL QTL head across seeds](docs/figures/pl_qtl_metric_distribution.png)
 
 ### Key Observations & Findings
 
@@ -71,7 +127,7 @@ The report also gives the percentage changes against CTL. Relative changes of sm
 - **CTL is steadier, not better**: accuracy standard deviation falls to 0.031, the mean barely moves (+2.3%), recall falls (0.356), and 17 of 101 runs predict only Nondemented on test.
 - **QTL is more stable; the large gain does not reproduce**: against CTL, the quantum head has the same accuracy spread (0.032 against 0.031) but half the AUC-ROC spread (0.020 against 0.045), a smaller recall spread (0.124 against 0.217), and 2 of 101 runs predicting a single class against 17. Precision rises (+22.8% over the baseline) and accuracy slightly (+5.2%), but recall stays below the baseline and AUC-ROC barely above CTL's. Part of the effect may come from the 6-dimensional bottleneck rather than the circuit; a classical head with the same bottleneck has not been run.
 - **Gradients**: the quantum head trains with loss-level SPSA gradient estimates, because exact parameter-shift needs about 204 circuits per sample at 6 qubits and 4 layers. An earlier version of the head ran on PennyLane with exact gradients; its means matched the Qiskit head's, so PennyLane was dropped and Qiskit, which the hardware and noise studies need anyway, is the only framework.
-- **Training had not converged at epoch 100**: the quantum head's validation loss is still falling, possibly because of the learning rate (1e-4, decayed every 10 epochs), which has not been studied yet. The circuit weights can now be trained at a rate of their own, and the histories record how far each group of weights moves, so this can be measured.
+- **The validation loss was still falling slowly at epoch 100.** The cross-validation runs above measured why: the learning rate (1e-4, decayed every 10 epochs) leaves the circuit weights almost where they started, and the late fall is a plateau under the decayed rate.
 
 ### Deviations from the Base Paper
 
@@ -86,9 +142,9 @@ The numbers above came from a single split: seed 42, test ratio 0.3, validation 
 
 ---
 
-## Embedding Comparison (Qiskit only)
+## Embedding Comparison (Qiskit only, earlier single split)
 
-The embedding is the part of the circuit that loads the 6 scaled features into the qubits (`docs/architecture.md`, section 3.2, gives the mathematics). The Dressed Quantum Network above uses the paper's angle embedding. To see whether another embedding helps, the Qiskit head was also run with an RX embedding, the ZZ feature map (full entanglement, two repetitions), and a ZZ feature map with nearest-neighbour entanglement. The variational block, the backbone, the split, and every hyperparameter are the same, so the embedding is the only difference. Each configuration has 101 seeds (0 to 100).
+The embedding is the part of the circuit that loads the 6 scaled features into the qubits (`docs/architecture.md`, section 3.2, gives the mathematics). The Dressed Quantum Network above uses the paper's angle embedding. To see whether another embedding helps, the Qiskit head was also run with an RX embedding, the ZZ feature map (full entanglement, two repetitions), and a ZZ feature map with nearest-neighbour entanglement. The variational block, the backbone, the split, and every hyperparameter are the same, so the embedding is the only difference. Each configuration has 101 seeds (0 to 100) on the earlier single split; the parameter study reruns the embeddings under cross-validation.
 
 > [!NOTE]
 > **The head trains with loss-level SPSA gradient estimates.** Whether exact gradients would change the ranking, in particular for the ZZ feature maps, has not been tested. The values come from the comparative report written for each configuration.
@@ -97,23 +153,23 @@ The embedding is the part of the circuit that loads the 6 scaled features into t
 
 | Metric        | Angle Embedding | RX Embedding  | ZZ-Feature Map | ZZ-Feature Map (Linear) |
 | :------------ | :-------------: | :-----------: | :------------: | :---------------------: |
-| **Accuracy**  | 0.625 ± 0.032   | 0.618 ± 0.035 | 0.542 ± 0.056  | 0.572 ± 0.053           |
-| **Precision** | 0.607 ± 0.072   | 0.596 ± 0.075 | 0.506 ± 0.114  | 0.530 ± 0.122           |
-| **Recall**    | 0.416 ± 0.124   | 0.411 ± 0.169 | 0.371 ± 0.165  | 0.324 ± 0.146           |
-| **F1-Score**  | 0.485 ± 0.095   | 0.467 ± 0.128 | 0.395 ± 0.115  | 0.382 ± 0.129           |
-| **AUC-ROC**   | 0.663 ± 0.020   | 0.662 ± 0.023 | 0.548 ± 0.072  | 0.581 ± 0.075           |
+| **Accuracy**  | 0.625 $\pm$ 0.032   | 0.618 $\pm$ 0.035 | 0.542 $\pm$ 0.056  | 0.572 $\pm$ 0.053           |
+| **Precision** | 0.607 $\pm$ 0.072   | 0.596 $\pm$ 0.075 | 0.506 $\pm$ 0.114  | 0.530 $\pm$ 0.122           |
+| **Recall**    | 0.416 $\pm$ 0.124   | 0.411 $\pm$ 0.169 | 0.371 $\pm$ 0.165  | 0.324 $\pm$ 0.146           |
+| **F1-Score**  | 0.485 $\pm$ 0.095   | 0.467 $\pm$ 0.128 | 0.395 $\pm$ 0.115  | 0.382 $\pm$ 0.129           |
+| **AUC-ROC**   | 0.663 $\pm$ 0.020   | 0.662 $\pm$ 0.023 | 0.548 $\pm$ 0.072  | 0.581 $\pm$ 0.075           |
 
 #### Validation cohort
 
 | Metric        | Angle Embedding | RX Embedding  | ZZ-Feature Map | ZZ-Feature Map (Linear) |
 | :------------ | :-------------: | :-----------: | :------------: | :---------------------: |
-| **Accuracy**  | 0.720 ± 0.048   | 0.702 ± 0.052 | 0.556 ± 0.067  | 0.610 ± 0.070           |
-| **Precision** | 0.851 ± 0.129   | 0.839 ± 0.154 | 0.567 ± 0.161  | 0.675 ± 0.170           |
-| **Recall**    | 0.496 ± 0.129   | 0.485 ± 0.163 | 0.393 ± 0.191  | 0.360 ± 0.170           |
-| **F1-Score**  | 0.610 ± 0.105   | 0.585 ± 0.126 | 0.425 ± 0.145  | 0.438 ± 0.157           |
-| **AUC-ROC**   | 0.767 ± 0.029   | 0.770 ± 0.027 | 0.574 ± 0.090  | 0.649 ± 0.090           |
+| **Accuracy**  | 0.720 $\pm$ 0.048   | 0.702 $\pm$ 0.052 | 0.556 $\pm$ 0.067  | 0.610 $\pm$ 0.070           |
+| **Precision** | 0.851 $\pm$ 0.129   | 0.839 $\pm$ 0.154 | 0.567 $\pm$ 0.161  | 0.675 $\pm$ 0.170           |
+| **Recall**    | 0.496 $\pm$ 0.129   | 0.485 $\pm$ 0.163 | 0.393 $\pm$ 0.191  | 0.360 $\pm$ 0.170           |
+| **F1-Score**  | 0.610 $\pm$ 0.105   | 0.585 $\pm$ 0.126 | 0.425 $\pm$ 0.145  | 0.438 $\pm$ 0.157           |
+| **AUC-ROC**   | 0.767 $\pm$ 0.029   | 0.770 $\pm$ 0.027 | 0.574 $\pm$ 0.090  | 0.649 $\pm$ 0.090           |
 
-![Test metric distributions across seeds for each embedding, with the baseline, CTL, and PL QTL for reference](docs/figures/embedding_metric_comparison.png)
+![Test metric distributions across seeds for each embedding, with the baseline, CTL, and the removed PennyLane head for reference](docs/figures/embedding_metric_comparison.png)
 
 ![Validation loss across configurations, median and interquartile range over seeds](docs/figures/embedding_loss_comparison.png)
 
@@ -243,11 +299,11 @@ A parameter study trains many configurations of the Qiskit head, for example a r
    wait
    ```
 
-   Without `--shard` one process trains the whole study.
+   Without `--shard` one process trains the whole study. On a remote machine, start the shards inside `tmux` (or under `nohup`, with each shard's standard error sent to a file), so that a closed or dropped session does not stop them.
 
 4. **Restart after an interruption** with the same command and the same `i/k`: finished runs are skipped, and a run that was interrupted is trained again from the start. Shards running at the same time must all use the same k, and two studies that share configurations should not run at the same time (the dry run lists them).
 
-5. **Evaluate and compare.** `evaluate_qiskit_qtl.py` evaluates every configuration. The configurations of a study, with the values each cell varies, its folds, and each fold's backbone, are listed in `data/results/studies/<name>.json`, written when the study starts, and every analysis tool takes `--study <name>` to read only those (section 5): `results_table.py` ranks the cells on validation, `compare_configurations.py --reference <config_id>` compares every cell with one reference, and `visualize_study.py` draws the study figures.
+5. **Evaluate and compare.** Run the dry run again first: every shard should have no runs left, since the evaluation scores whatever has finished. `evaluate_qiskit_qtl.py` evaluates every configuration. The configurations of a study, with the values each cell varies, its folds, and each fold's backbone, are listed in `data/results/studies/<name>.json`, written when the study starts, and every analysis tool takes `--study <name>` to read only those (section 5): `results_table.py` ranks the cells on validation, `compare_configurations.py --reference <config_id>` compares every cell with one reference, and `visualize_study.py` draws the study figures.
 
    ```bash
    uv run scripts/metrics/results_table.py --study lr_search
