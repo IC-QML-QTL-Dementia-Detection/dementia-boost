@@ -26,7 +26,7 @@ The code under `src/dementia_boost` is split into layers with one responsibility
 ## Results with Cross-Validation (preliminary)
 
 > [!NOTE]
-> **Preliminary results.** These are the reference configurations of the three paradigms under the cross-validation protocol, run on the full dataset before the parameter study. They are the reference the study is compared with, and this section is updated as each stage of the study lands. They still do not reproduce the base paper (73.1%, 86.4%, and 91.3% accuracy for the baseline, CTL, and QTL).
+> **Preliminary results.** These are the reference configurations of the three paradigms under the cross-validation protocol, run on the full dataset, followed by the first stage of the parameter study (the circuit learning rate). The reference configurations are the reference the study is compared with, and this section is updated as each stage of the study lands. They still do not reproduce the base paper (73.1%, 86.4%, and 91.3% accuracy for the baseline, CTL, and QTL).
 
 **Setup.** A fixed test cohort of 41 subjects (365 slices; the same subjects as the earlier split below) and 95 development subjects in five patient-grouped folds of 19, 19, 19, 18, and 18 validated subjects, each fold with both classes (8 to 10 subjects per class); `OAS2_0001` and `OAS2_0002` are pinned to training, so 93 subjects are ever validated. Each fold has its own backbone, the best of 100 baseline seeds on that fold's validation cohort. Each head runs 20 seeds on every fold (100 runs per configuration); the baseline row covers all 500 baseline runs. Every configuration is the paper's reference: learning rate 1e-4 for every weight, `StepLR` 0.75 every 10 epochs, 100 epochs, batch 64; the quantum head uses the angle embedding and the `paper` Ansatz at 6 qubits and 4 layers. Cells are the mean $\pm$ standard deviation over every fold and seed, and the last two columns are the change of each paradigm's mean against the baseline's mean, in percent. The values come from the comparative report (`data/results/metrics/comparative_report.json`), the results table, and the paired comparisons (Quickstart, section 5).
 
@@ -76,8 +76,30 @@ The 95% interval is over the seeds, each seed averaged over its five folds first
 - **The folds vary more than the seeds.** The quantum head's validation AUC-ROC ranges from 0.63 to 0.78 between fold means, against a seed spread of 0.016. Fold 0 is the hardest for every paradigm, and most of the quantum head's lead over CTL comes from it. On test the fold spread is small (0.015 to 0.026), since every fold model is scored on the same cohort.
 - **The quantum head collapses least.** 3 of 100 quantum runs predict a single class on test and none gives a constant output, against 8 and 4 for CTL and 148 and 90 of 500 for the baseline. Every quantum run reaches a validation AUC-ROC of at least 0.55.
 - **Its probabilities sit close to 0.5.** The quantum head has a higher validation loss than CTL (median 0.654 against 0.635) and a higher AUC-ROC, so it ranks the slices well with weakly separated probabilities. Averaged per patient on test, its recall is 0.092 below CTL's (interval -0.142 to -0.042), while slice-level recall ties. Threshold metrics are therefore reported, but configurations are ranked on AUC-ROC.
-- **At the paper's learning rate the circuit weights barely move.** Over 100 epochs the largest change of any circuit weight in any run is 0.028 rad (median root mean square 0.005 rad), against initial weights spread over $[-\pi, \pi]$ and the bound of about 0.044 rad that Adam and the scheduler allow (`docs/architecture.md`, section 4.1). The validation loss has flattened by epoch 100 (median change 0.0005 over the last 10 epochs) because the scheduler has shrunk the rate, not because training stopped early. The first stage of the parameter study trains the circuit weights at their own, larger rates.
+- **At the paper's learning rate the circuit weights barely move.** Over 100 epochs the largest change of any circuit weight in any run is 0.028 rad (median root mean square 0.005 rad), against initial weights spread over $[-\pi, \pi]$ and the bound of about 0.044 rad that Adam and the scheduler allow (`docs/architecture.md`, section 4.1). The validation loss has flattened by epoch 100 (median change 0.0005 over the last 10 epochs) because the scheduler has shrunk the rate, not because training stopped early. The first stage of the parameter study, below, trains the circuit weights at their own, larger rates.
 - **Part of the effect may still come from the 6-dimensional bottleneck** rather than the circuit; the classical control with the same bottleneck (`tanh_bottleneck`) runs with the parameter study.
+
+### Parameter Study: Circuit Learning Rate (validation only)
+
+The first stage of the study (`configs/studies/lr_search.toml`) trains the reference circuit with the circuit weights at seven learning rates and the classical layers at 1e-4, 100 runs per rate on the same folds and backbones. Configurations are ranked on validation, and test results are reported only for the final configurations, so none are given here. AUC-ROC has the 95% interval over the seeds; the circuit movement is the median root mean square change of the circuit weights over 100 epochs.
+
+| Circuit learning rate | AUC-ROC (95% interval) | Seed spread | Recall | F1-Score | Single-class runs | Circuit movement (rad) |
+| :-- | :-: | :-: | :-: | :-: | :-: | :-: |
+| 1e-4 | 0.702 [0.694, 0.711] | 0.018 | 0.439 | 0.523 | 2 of 100 | 0.005 |
+| 3e-4 | 0.706 [0.698, 0.714] | 0.017 | 0.449 | 0.534 | 3 of 100 | 0.015 |
+| 1e-3 | 0.708 [0.702, 0.714] | 0.012 | 0.466 | 0.551 | 1 of 100 | 0.051 |
+| 3e-3 | 0.714 [0.709, 0.719] | 0.011 | 0.523 | 0.594 | 0 of 100 | 0.125 |
+| 1e-2 | 0.714 [0.710, 0.718] | 0.008 | 0.552 | 0.609 | 0 of 100 | 0.280 |
+| 3e-2 | 0.714 [0.709, 0.718] | 0.009 | 0.571 | 0.615 | 0 of 100 | 0.553 |
+| 1e-1 | 0.710 [0.705, 0.714] | 0.009 | 0.571 | 0.616 | 0 of 100 | 1.528 |
+
+![Validation AUC-ROC of the Qiskit QTL head against the circuit learning rate, mean and 95% interval over the seeds](docs/figures/cv_auc_against_circuit_lr.png)
+
+- **The rate hardly changes the AUC-ROC.** The seven rates lie within 0.012, below the 0.02 that counts as a tie. Against the reference configuration, the best rates gain about 0.008 seed by seed, which does not survive the Holm adjustment (p = 0.27 at 1e-2).
+- **Larger rates make the head steadier and raise its recall.** From 3e-3 up, no run predicts a single class, and recall (+0.08 to +0.13) and F1-score (+0.06 to +0.09) are above the reference (Holm-adjusted p < 0.001). The predicted probabilities spread away from 0.5, so more slices cross the threshold, while their ranking barely changes; precision falls slightly (0.713 to 0.677).
+- **Training the circuit weights adds little to the ranking.** At 1e-2 they move about 50 times further than at 1e-4 for a gain of about 0.01 in AUC-ROC, which makes the classical control with the same bottleneck an important comparison.
+- **The highest rates overfit more.** At 1e-1 the median training loss ends at 0.472 against 0.598 on validation (0.618 against 0.655 at 1e-4).
+- **The 1e-4 row repeats the reference configuration** with the rate set explicitly. Its runs on folds 1 to 4 are identical to the reference's; those on fold 0 differ because the cached training features were extracted in another random order, which moves the mean AUC-ROC from 0.705 to 0.702.
 
 ---
 
