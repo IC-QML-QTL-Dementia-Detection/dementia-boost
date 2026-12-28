@@ -42,7 +42,10 @@ class OasisDataLoader:
         self._batch_size = batch_size
 
     def get_data_loader(
-        self, cohort: str = "train", fold: int | None = None
+        self,
+        cohort: str = "train",
+        fold: int | None = None,
+        shuffle: bool | None = None,
     ) -> DataLoader:
         """Creates and returns a PyTorch DataLoader for a cohort of a fold.
 
@@ -54,10 +57,12 @@ class OasisDataLoader:
         never loaded.
 
         Args:
-            cohort: One of "train", "val", or "test". Only the training cohort
-                is shuffled. Defaults to "train".
+            cohort: One of "train", "val", or "test". Defaults to "train".
             fold: The fold, required for "train" and "val" and ignored for
                 "test".
+            shuffle: Whether to shuffle the slices at every pass. If None,
+                only the training cohort is shuffled. False reads them in
+                sorted file order.
 
         Returns:
             A PyTorch DataLoader configured with the dataset, batch size,
@@ -84,7 +89,7 @@ class OasisDataLoader:
         return DataLoader(
             dataset,
             batch_size=self._batch_size,
-            shuffle=cohort == "train",
+            shuffle=cohort == "train" if shuffle is None else shuffle,
             pin_memory=use_pin_memory,
         )
 

@@ -127,7 +127,7 @@ The components that enforce this:
   - `OasisDataset`: Loads serialized `.pt` image-label pairs, listing the files in sorted order so sample order does not depend on the filesystem, optionally only the files of given subjects.
 
 - **`data_loader.py`**:
-  - `OasisDataLoader`: Factory creating PyTorch `DataLoader` instances over the processed NIfTI slice tensors: `get_data_loader("train" | "val", fold)` reads the fold's subjects from `dev/`, `get_data_loader("test")` reads `test/`; `get_subject_ids` lists the subject of every slice in the same order; `evaluation_loaders(fold)` and `evaluation_subjects(fold)` give a fold's validation cohort and the test cohort together. Only the training loader shuffles. It verifies the layout and the folds against the manifest before returning a loader.
+  - `OasisDataLoader`: Factory creating PyTorch `DataLoader` instances over the processed NIfTI slice tensors: `get_data_loader("train" | "val", fold)` reads the fold's subjects from `dev/`, `get_data_loader("test")` reads `test/`; `get_subject_ids` lists the subject of every slice in the same order; `evaluation_loaders(fold)` and `evaluation_subjects(fold)` give a fold's validation cohort and the test cohort together. Only the training loader shuffles, unless `shuffle` says otherwise (the feature extraction reads the training cohort unshuffled, section 4). It verifies the layout and the folds against the manifest before returning a loader.
   - `MinMaxNormalize`: Per-sample min-max scaling to `[0.0, 1.0]`.
 
 - **`embedding_cache.py`**:
@@ -363,7 +363,7 @@ sequenceDiagram
     Note over Eval: Step 5: Evaluate CTL and QTL checkpoints on their fold's val and on test, then report
 ```
 
-`training/fold_features.py` (`FoldFeatureCache`) does steps 2 and 3 for the training scripts and the study runner: `backbone(fold)` selects the fold's backbone and refuses one trained on another split than the one on disk, and `get(fold)` loads it and extracts the fold's training and validation features once per process, so every run of the fold reuses them. Every training script takes `--shard i/k` over its list of (fold, seed) runs, as the study runner does (section 4.2).
+`training/fold_features.py` (`FoldFeatureCache`) does steps 2 and 3 for the training scripts and the study runner: `backbone(fold)` selects the fold's backbone and refuses one trained on another split than the one on disk, and `get(fold)` loads it and extracts the fold's training and validation features once per process, so every run of the fold reuses them. The features are extracted in sorted file order and shuffled only by the heads' training loaders, after the run's seed is set, so a run's batches depend on its seed and not on what the process ran before or on the sharding. Every training script takes `--shard i/k` over its list of (fold, seed) runs, as the study runner does (section 4.2).
 
 The number of seeds follows from the folds: 20 seeds on 5 folds give a configuration 100 runs, as many as the earlier 100 seeds on one split, with the same cost and seed noise, and its mean averages over five validation cohorts instead of one. Baselines keep 100 seeds per fold, because they only select each fold's backbone.
 

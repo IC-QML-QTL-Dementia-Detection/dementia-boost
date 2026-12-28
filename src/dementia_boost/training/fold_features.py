@@ -136,6 +136,10 @@ class FoldFeatureCache:
     def get(self, fold: int) -> FoldFeatures:
         """Returns the fold's backbone and features, extracting them once.
 
+        The features are extracted in sorted file order, so the cached rows
+        do not depend on the state of the random generators; the loaders
+        shuffle them during training, under the run's seed.
+
         Args:
             fold: The fold.
 
@@ -154,7 +158,7 @@ class FoldFeatureCache:
             self.logger.info(f"Extracting the features of fold {fold}...")
             train_features, train_labels = FeatureCacheManager.extract_features(
                 feature_extractor=extractor,
-                data_loader=self.data.get_data_loader("train", fold),
+                data_loader=self.data.get_data_loader("train", fold, shuffle=False),
                 device=self.device,
             )
             val_features, val_labels = FeatureCacheManager.extract_features(

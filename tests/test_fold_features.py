@@ -106,6 +106,21 @@ def test_features_are_extracted_once_per_fold(setup) -> None:
     assert cache.get(0) is cache.get(0)
 
 
+def test_features_do_not_depend_on_the_generator_state(setup) -> None:
+    """Two processes cache a fold's rows in the same order, whatever ran
+    before the extraction, so a run's seed alone fixes its batches."""
+    cache, _ = setup
+    other = FoldFeatureCache(cache.layout, cache.data, cache.device, cache.logger)
+
+    torch.manual_seed(1)
+    first = cache.get(0)
+    torch.manual_seed(2)
+    second = other.get(0)
+
+    assert torch.equal(first.train_features, second.train_features)
+    assert torch.equal(first.train_labels, second.train_labels)
+
+
 def test_loaders_follow_the_requested_batch_size(setup) -> None:
     """Loaders are built per run at the run's batch size; training shuffles."""
     cache, _ = setup
