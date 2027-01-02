@@ -77,7 +77,7 @@ The 95% interval is over the seeds, each seed averaged over its five folds first
 - **The quantum head collapses least.** 1 of 100 quantum runs predicts a single class on test and none gives a constant output, against 10 and 3 for CTL and 148 and 90 of 500 for the baseline. Every quantum run reaches a validation AUC-ROC of at least 0.56.
 - **Its probabilities sit close to 0.5.** The quantum head has a higher validation loss than CTL (median 0.653 against 0.637) and a higher AUC-ROC, so it ranks the slices well with weakly separated probabilities. Averaged per patient on test, its recall is 0.076 below CTL's (interval -0.137 to -0.024), while slice-level recall ties. Threshold metrics are therefore reported, but configurations are ranked on AUC-ROC.
 - **At the paper's learning rate the circuit weights barely move.** Over 100 epochs the largest change of any circuit weight in any run is 0.028 rad (median root mean square 0.005 rad), against initial weights spread over $[-\pi, \pi]$ and the bound of about 0.044 rad that Adam and the scheduler allow (`docs/architecture.md`, section 4.1). The validation loss has flattened by epoch 100 (median change 0.0006 over the last 10 epochs) because the scheduler has shrunk the rate, not because training stopped early. The first stage of the parameter study, below, trains the circuit weights at their own, larger rates.
-- **Part of the effect may still come from the 6-dimensional bottleneck** rather than the circuit; the classical control with the same bottleneck (`tanh_bottleneck`) runs with the parameter study.
+- **Most of the lead over CTL comes from the classical layers around the circuit,** not from the circuit: the same head without the circuit (`tanh_bottleneck`) reaches the same validation AUC-ROC (Classical Control, below).
 
 ### Parameter Study: Circuit Learning Rate (validation only)
 
@@ -97,9 +97,25 @@ The first stage of the study (`configs/studies/lr_search.toml`) trains the refer
 
 - **The rate hardly changes the AUC-ROC.** The seven rates lie within 0.006, below the 0.02 that counts as a tie. Against the reference configuration, the best rates gain about 0.006 seed by seed, which is not significant even before the Holm adjustment (p = 0.076 at 1e-2).
 - **Larger rates raise the recall and make the head steadier.** From 3e-3 up, recall (+0.06 to +0.12) and F1-score (+0.05 to +0.08) are above the reference (Holm-adjusted p < 0.001). The predicted probabilities spread away from 0.5, so more slices cross the threshold, while their ranking barely changes; precision falls (0.730 to 0.671). From 1e-2 up, no run predicts a single class and the seed spread is about a third lower.
-- **Training the circuit weights adds little to the ranking.** At 1e-2 they move about 50 times further than at 1e-4 for a gain of less than 0.01 in AUC-ROC, which makes the classical control with the same bottleneck an important comparison.
+- **Training the circuit weights adds little to the ranking.** At 1e-2 they move about 50 times further than at 1e-4 for a gain of less than 0.01 in AUC-ROC.
 - **The highest rates overfit more.** At 1e-1 the median training loss ends at 0.471 against 0.601 on validation (0.621 against 0.653 at 1e-4).
 - **The 1e-4 row repeats the reference configuration** with the rate set explicitly, and its 100 runs are identical to the reference's. Training is reproducible: a run depends on its seed and fold, not on the process that trained it.
+
+### Classical Control: the Quantum Head without the Circuit (validation only)
+
+The `tanh_bottleneck` head keeps the quantum head's classical layers (`Linear(2304 -> 6)`, $\tanh \cdot \pi/2$, `Linear(6 -> 1)`) and removes the circuit, so the two differ only in the circuit. It ran on the same folds, backbones, and seeds, 100 runs at the paper's learning rate. The losses are medians over the runs at epoch 100.
+
+| Head | AUC-ROC (95% interval) | Seed spread | Recall | F1-Score | Single-class runs | Training loss | Validation loss |
+| :-- | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| CTL (the paper's head) | 0.686 [0.675, 0.696] | 0.022 | 0.439 | 0.493 | 10 of 100 | 0.581 | 0.637 |
+| **Control, no circuit** | 0.705 [0.702, 0.708] | 0.006 | 0.607 | 0.624 | 0 of 100 | 0.393 | 0.643 |
+| Qiskit QTL, reference | 0.707 [0.701, 0.714] | 0.014 | 0.453 | 0.538 | 1 of 100 | 0.621 | 0.653 |
+| Qiskit QTL, circuit rate 1e-2 | 0.713 [0.709, 0.717] | 0.009 | 0.562 | 0.613 | 0 of 100 | 0.507 | 0.606 |
+
+- **The circuit adds no measurable AUC-ROC here.** The reference quantum head is 0.002 above the control (Hodges-Lehmann estimate, 95% interval -0.005 to 0.009). At a circuit rate of 1e-2 the gap is 0.008 (interval 0.004 to 0.014; Holm-adjusted p = 0.066), still below the 0.02 that counts as a tie, and per patient it is -0.003 (-0.027 to 0.021).
+- **The stability is not specific to the circuit either.** The control has the smallest seed spread of all heads and no single-class run. It beats the paper's CTL head by 0.019 (17 of 20 seeds; Holm-adjusted p = 0.008), so the width, the activation, and the missing dropout of the head explain most of what the quantum head gains over CTL.
+- **The circuit does overfit less.** The control ends with a training loss of 0.393 against 0.643 on validation, and 21 of its 100 runs end above chance level (ln 2) on validation, against 1 at a circuit rate of 1e-2.
+- **Scope.** One circuit at 6 qubits and 4 layers. The next stage of the study tests the other circuits, and the control is a reference they have to beat.
 
 ---
 
